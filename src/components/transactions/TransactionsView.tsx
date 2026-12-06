@@ -651,7 +651,7 @@ export function TransactionsView({
                                       )}
                                       {category && (
                                         <span
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium"
+                                          className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full text-[10px] font-medium"
                                           style={{
                                             backgroundColor: `${category.color}20`,
                                             color: category.color,
@@ -663,12 +663,12 @@ export function TransactionsView({
                                               backgroundColor: category.color,
                                             }}
                                           />
-                                          <span>{category.name}</span>
-                                          {subcategory && (
-                                            <span className="opacity-80">
-                                              › {subcategory.name}
-                                            </span>
-                                          )}
+                                          <span className="truncate">
+                                            {category.name}
+                                            {subcategory
+                                              ? ` › ${subcategory.name}`
+                                              : ""}
+                                          </span>
                                         </span>
                                       )}
                                       {isShared && (

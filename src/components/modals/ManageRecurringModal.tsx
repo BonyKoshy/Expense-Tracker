@@ -88,14 +88,19 @@ export function ManageRecurringModal({
     const remainingAmount =
       remainingCount !== undefined ? remainingCount * amount : undefined;
 
+    const effectiveAccountId = accountId || accounts[0]?.id || "";
+
     try {
       const newCommitment: RecurringCommitment = {
         id: `rec_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         name: name.trim(),
         type,
         amount,
-        accountId,
-        toAccountId: type === "recurring_investment" && toAccountId ? toAccountId : undefined,
+        accountId: effectiveAccountId,
+        toAccountId:
+          type === "recurring_investment" && toAccountId
+            ? toAccountId
+            : undefined,
         categoryId,
         frequency: "monthly",
         dayOfMonth: parseInt(dayOfMonth) || 1,
@@ -195,6 +200,16 @@ export function ManageRecurringModal({
                     (c) => c.id === "cat_investments",
                   );
                   if (invCat) setCategoryId(invCat.id);
+                  if (!toAccountId) {
+                    const invAcc =
+                      accounts.find(
+                        (a) =>
+                          !a.isArchived &&
+                          a.id !== accountId &&
+                          a.type === "investment",
+                      ) || accounts.find((a) => !a.isArchived && a.id === "acc_iccsl_rd");
+                    if (invAcc) setToAccountId(invAcc.id);
+                  }
                 } else if (nextType === "recurring_expense") {
                   const expCat = categories.find(
                     (c) => c.id === "cat_expenses",
@@ -264,7 +279,7 @@ export function ManageRecurringModal({
             </label>
             <select
               id={`${idPrefix}-acc`}
-              value={accountId}
+              value={accountId || accounts[0]?.id || ""}
               onChange={(e) => setAccountId(e.target.value)}
               className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
             >
@@ -422,7 +437,7 @@ export function ManageRecurringModal({
         {recurringCommitments.map((comm) => (
           <div
             key={comm.id}
-            className="p-3.5 rounded-2xl bg-[#121318] flex flex-wrap items-center justify-between gap-3"
+            className="p-3.5 rounded-2xl bg-[#121318] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">

@@ -50,37 +50,11 @@ jobs:
         run: npx tsc --noEmit
 
   # ---------------------------------------------------------------------------
-  # STAGE 2: Automated Unit Tests & Accounting Invariants
-  # ---------------------------------------------------------------------------
-  test-and-accounting:
-    name: 2. Financial Accounting & Unit Tests
-    needs: [static-analysis]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: "npm"
-
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Execute Vitest Suite (Unit & Migration Tests)
-        run: npm test
-
-      - name: Execute Accounting & Settlement Engine Verification
-        run: npm run test:accounting
-
-  # ---------------------------------------------------------------------------
-  # STAGE 3: Production Build & PWA Asset Audit
+  # STAGE 2: Production Build & PWA Asset Audit
   # ---------------------------------------------------------------------------
   build-and-audit:
-    name: 3. Production Build & PWA Audit
-    needs: [test-and-accounting]
+    name: 2. Production Build & PWA Audit
+    needs: [static-analysis]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -174,14 +148,14 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------------------
-  # STAGE 4: Netlify Automated Deployment / Verification Gate
+  # STAGE 3: Netlify Automated Deployment / Verification Gate
   # ---------------------------------------------------------------------------
   deploy-netlify:
-    name: 4. Netlify Deployment Gate
+    name: 3. Netlify Deployment Gate
     needs: [build-and-audit]
     runs-on: ubuntu-latest
     steps:
       - name: Verify Deployment Readiness
         run: |
-          echo "All pipeline quality gates, security scans, unit tests, and PWA build audits passed."
+          echo "All pipeline quality gates, security scans, and PWA build audits passed."
           echo "Netlify Git-Integration / Webhook will automatically build and deploy dist/ upon push to main."

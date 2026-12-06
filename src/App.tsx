@@ -260,13 +260,13 @@ export default function App() {
     }
   };
 
-  const handleSimulateSettlement = async (
+  const handleRecordSettlement = async (
     personId: string,
     personName: string,
     amount: number,
   ) => {
     try {
-      await finance.simulateFriendSettlement(personId, personName, amount);
+      await finance.recordFriendSettlement(personId, personName, amount);
       showNotice(
         `Recorded ₹${amount.toFixed(2)} settlement from ${personName}. Liquid balance increased; friend debt cleared; ₹0 counted as income!`,
         5000,
@@ -383,7 +383,7 @@ export default function App() {
               setAddTxInitialPersonId(personId);
               setIsAddTxOpen(true);
             }}
-            onSimulateSettlement={handleSimulateSettlement}
+            onRecordSettlement={handleRecordSettlement}
           />
         )}
 

@@ -35,6 +35,7 @@ import {
   getDefaultCalendarCycle,
   toLocalDateKey,
 } from "@/utils/budgetCycle";
+import { aggregateBudgetSpending } from "@/utils/budgetSpending";
 import { SurfaceCard } from "@/components/ui/SurfaceCard";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -163,59 +164,14 @@ export function BudgetView({
       });
   }, [transactions, currentMonthKey]);
 
-  const aggregateSpending = (dateMatches: (txDateKey: string) => boolean) => {
-    const map = new Map<string, number>();
-    const subMap = new Map<string, number>();
-
-    let totalMonthSpend = 0;
-    let teaSpend = 0;
-    let teaCount = 0;
-
-    for (const tx of transactions) {
-      if (
-        (tx.type === "expense" || tx.type === "shared_expense") &&
-        tx.personalExpenseAmount > 0
-      ) {
-        if (tx.isRecurring && tx.categoryId === "cat_investments") {
-          continue;
-        }
-        const txDateKey = toLocalDateKey(tx.date);
-
-        if (txDateKey && dateMatches(txDateKey)) {
-          totalMonthSpend += tx.personalExpenseAmount;
-          if (tx.categoryId) {
-            map.set(
-              tx.categoryId,
-              (map.get(tx.categoryId) || 0) + tx.personalExpenseAmount,
-            );
-          }
-          if (tx.subcategoryId) {
-            subMap.set(
-              tx.subcategoryId,
-              (subMap.get(tx.subcategoryId) || 0) + tx.personalExpenseAmount,
-            );
-          }
-
-          const titleLower = tx.title.toLowerCase();
-          const notesLower = (tx.notes || "").toLowerCase();
-          const isTea =
-            (teaSubcategory && tx.subcategoryId === teaSubcategory.id) ||
-            tx.subcategoryId === "sub_tea" ||
-            titleLower.includes("tea") ||
-            titleLower.includes("chai") ||
-            notesLower.includes("tea") ||
-            notesLower.includes("chai");
-
-          if (isTea) {
-            teaSpend += tx.personalExpenseAmount;
-            teaCount += 1;
-          }
-        }
-      }
-    }
-
-    return { map, subMap, totalMonthSpend, teaSpend, teaCount };
-  };
+  const aggregateSpending = (dateMatches: (txDateKey: string) => boolean) =>
+    aggregateBudgetSpending({
+      transactions,
+      accounts,
+      subcategories,
+      teaSubcategory,
+      dateMatches,
+    });
 
   const currentMonthSpending = useMemo(
     () =>
@@ -224,7 +180,14 @@ export function BudgetView({
           txDateKey >= activeCycle.startDate &&
           txDateKey <= activeCycle.endDate,
       ),
-    [transactions, teaSubcategory, activeCycle.startDate, activeCycle.endDate],
+    [
+      transactions,
+      accounts,
+      subcategories,
+      teaSubcategory,
+      activeCycle.startDate,
+      activeCycle.endDate,
+    ],
   );
 
   const categoryViewSpending = useMemo(() => {
@@ -238,6 +201,8 @@ export function BudgetView({
     selectedCategoryMonth,
     currentMonthSpending,
     transactions,
+    accounts,
+    subcategories,
     teaSubcategory,
   ]);
 
@@ -668,6 +633,12 @@ export function BudgetView({
               const account = accounts.find((a) => a.id === comm.accountId);
               const isFuture =
                 comm.startDate && comm.startDate.slice(0, 7) > currentMonthKey;
+              const isDoneThisMonth = transactions.some(
+                (tx) =>
+                  tx.recurringCommitmentId === comm.id &&
+                  (toLocalDateKey(tx.date)?.slice(0, 7) ||
+                    tx.date.slice(0, 7)) === currentMonthKey,
+              );
 
               return (
                 <div
@@ -734,10 +705,15 @@ export function BudgetView({
                     <div className="text-[11px] flex items-center gap-1">
                       {isFuture ? (
                         <span className="text-[#ffb787]">Upcoming</span>
+                      ) : isDoneThisMonth ? (
+                        <span className="text-[#a8dab5] inline-flex items-center gap-1 font-medium">
+                          <CheckCircle2 className="h-3 w-3" />
+                          Done
+                        </span>
                       ) : (
-                        <span className="text-[#a8dab5] inline-flex items-center gap-1">
+                        <span className="text-[#a8c7fa] inline-flex items-center gap-1">
                           <Calendar className="h-3 w-3" />
-                          Active
+                          Due
                         </span>
                       )}
                     </div>
@@ -979,8 +955,11 @@ export function BudgetView({
               const pct = hasLimit
                 ? Math.min(100, Math.round((spent / limit) * 100))
                 : 0;
-              const isOver = hasLimit && spent > limit;
-              const isNear = hasLimit && !isOver && pct >= 80;
+              const isInvestmentGoal = cat.id === "cat_investments";
+              const goalMet = isInvestmentGoal && hasLimit && spent >= limit;
+              const isOver = !isInvestmentGoal && hasLimit && spent > limit;
+              const isNear =
+                !isInvestmentGoal && hasLimit && !isOver && pct >= 80;
               const remainingCat = Math.max(0, limit - spent);
               const catDailyAllowance =
                 hasLimit && remainingCat > 0
@@ -1034,13 +1013,23 @@ export function BudgetView({
 
                     {hasLimit && (
                       <StatusBadge
-                        tone={isOver ? "danger" : isNear ? "warning" : "success"}
+                        tone={
+                          isInvestmentGoal
+                            ? goalMet
+                              ? "success"
+                              : "primary"
+                            : isOver
+                              ? "danger"
+                              : isNear
+                                ? "warning"
+                                : "success"
+                        }
                         icon={
                           isOver || isNear ? (
                             <AlertTriangle className="h-3 w-3" />
-                          ) : (
+                          ) : !isInvestmentGoal || goalMet ? (
                             <CheckCircle2 className="h-3 w-3" />
-                          )
+                          ) : undefined
                         }
                         className="font-mono"
                       >
@@ -1072,18 +1061,35 @@ export function BudgetView({
                       >
                         <div
                           className={`h-full rounded-full transition-all duration-300 ${
-                            isOver
-                              ? "bg-[#f2b8b5]"
-                              : isNear
-                                ? "bg-[#ffb787]"
-                                : "bg-[#a8dab5]"
+                            isInvestmentGoal
+                              ? goalMet
+                                ? "bg-[#a8dab5]"
+                                : "bg-[#d0bcff]"
+                              : isOver
+                                ? "bg-[#f2b8b5]"
+                                : isNear
+                                  ? "bg-[#ffb787]"
+                                  : "bg-[#a8dab5]"
                           }`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-                        {isOver ? (
+                        {isInvestmentGoal ? (
+                          goalMet ? (
+                            <span className="text-[#a8dab5] font-medium font-mono">
+                              Goal met
+                              {spent > limit
+                                ? ` (+${formatINR(spent - limit)})`
+                                : ""}
+                            </span>
+                          ) : (
+                            <span className="text-[#d0bcff] font-medium font-mono">
+                              {formatINR(remainingCat)} to goal
+                            </span>
+                          )
+                        ) : isOver ? (
                           <span className="text-[#f2b8b5] font-medium font-mono">
                             Over by {formatINR(spent - limit)}
                           </span>

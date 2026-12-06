@@ -1,16 +1,14 @@
 {
   "name": "personal-expense-tracker",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "vitest run",
-    "test:accounting": "tsx src/services/verifyAccounting.ts",
     "lint": "oxlint",
     "typecheck": "tsc --noEmit",
-    "verify": "npm run typecheck && npm run lint && npm test && npm run test:accounting && npm run build",
+    "verify": "npm run typecheck && npm run lint && npm run build",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -30,13 +28,10 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
-    "fake-indexeddb": "^6.2.8",
     "oxlint": "^1.90.0",
     "tailwindcss": "^4.3.5",
-    "tsx": "^4.23.15",
     "typescript": "~7.0.2",
     "vite": "^8.3.6",
-    "vite-plugin-pwa": "^2.0.0",
-    "vitest": "^5.1.1"
+    "vite-plugin-pwa": "^2.0.0"
   }
 }

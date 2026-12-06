@@ -23,7 +23,7 @@ interface SplitsViewProps {
   totalPayables?: number;
   onOpenPeople: () => void;
   onLendMoney?: (personId?: string) => void;
-  onSimulateSettlement: (
+  onRecordSettlement: (
     personId: string,
     personName: string,
     amount: number,
@@ -38,7 +38,7 @@ export function SplitsView({
   totalPayables: totalPayablesProp,
   onOpenPeople,
   onLendMoney,
-  onSimulateSettlement,
+  onRecordSettlement,
 }: SplitsViewProps) {
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [viewFilter, setViewFilter] = useState<"pending" | "all">("pending");
@@ -371,7 +371,7 @@ export function SplitsView({
                       <button
                         type="button"
                         onClick={() =>
-                          onSimulateSettlement(p.id, p.name, p.netBalance)
+                          onRecordSettlement(p.id, p.name, p.netBalance)
                         }
                         className="min-h-[44px] px-4 py-2 rounded-full bg-[#14251b] hover:bg-[#1c3224] text-[#a8dab5] text-xs font-semibold border border-[#233d2d] transition-colors flex items-center gap-1.5 active:scale-95"
                         title={`Settle full balance from ${p.name} via GPay`}
@@ -466,7 +466,7 @@ export function SplitsView({
                 <button
                   type="button"
                   onClick={() => {
-                    onSimulateSettlement(
+                    onRecordSettlement(
                       selectedPerson.id,
                       selectedPerson.name,
                       selectedPerson.netBalance,

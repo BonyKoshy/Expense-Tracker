@@ -4,13 +4,12 @@
 > Built from the ground up with React 19, TypeScript, Tailwind CSS, Dexie.js (IndexedDB), and a clean Material 3 design system.
 
 [![React](https://img.shields.io/badge/React-19-61dafb.svg)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178c6.svg)](https://www.typescriptlang.org/)
-[![Vite](https://img.shields.io/badge/Vite-6-646cff.svg)](https://vitejs.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178c6.svg)](https://www.typescriptlang.org/)
+[![Vite](https://img.shields.io/badge/Vite-8-646cff.svg)](https://vitejs.dev/)
 [![Dexie.js](<https://img.shields.io/badge/Dexie.js-v4_(IndexedDB)-2ea44f.svg>)](https://dexie.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-v4-38bdf8.svg)](https://tailwindcss.com/)
 [![PWA Ready](https://img.shields.io/badge/PWA-Installable_%26_Offline-f59e0b.svg)](https://web.dev/progressive-web-apps/)
 [![CI/CD](https://github.com/BonyKoshy/Expense-Tracker/actions/workflows/ci.yml/badge.svg)](https://github.com/BonyKoshy/Expense-Tracker/actions)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
 
@@ -77,14 +76,14 @@ $$\text{Available to Spend} = \text{Liquid Assets} - (\text{Reserved Commitments
 
 | Layer                  | Technologies                                                                       |
 | :--------------------- | :--------------------------------------------------------------------------------- |
-| **Frontend Framework** | [React 19](https://react.dev/) + [TypeScript 5.8](https://www.typescriptlang.org/) |
-| **Build Tooling**      | [Vite 6](https://vitejs.dev/) + `@vite-pwa/plugin`                                 |
-| **Styling & Design**   | [Tailwind CSS v4](https://tailwindcss.com/) + Material 3 Tokens + Geist Sans/Mono  |
+| **Frontend Framework** | [React 19](https://react.dev/) + [TypeScript 7](https://www.typescriptlang.org/)   |
+| **Build Tooling**      | [Vite 8](https://vitejs.dev/) + `vite-plugin-pwa`                                  |
+| **Styling & Design**   | [Tailwind CSS v4](https://tailwindcss.com/) + Material 3 Expressive + Geist        |
 | **Database**           | [Dexie.js v4](https://dexie.org/) (IndexedDB wrapper with live reactive hooks)     |
 | **Visualizations**     | [Recharts v3](https://recharts.org/)                                               |
 | **Cryptography**       | Browser Native Web Crypto API (PBKDF2 + AES-GCM 256)                               |
 | **Icons**              | [Lucide React](https://lucide.dev/)                                                |
-| **CI / CD Pipeline**   | GitHub Actions (Typecheck, Oxlint, Vitest, Accounting Invariants, Build Gate)      |
+| **CI / CD Pipeline**   | GitHub Actions (Typecheck, Oxlint, Production Build & PWA Asset Audit)             |
 
 ---
 
@@ -137,19 +136,19 @@ npm run dev
 
 Open your browser at `http://localhost:5173`.
 
-### Verification & Testing
+### Verification
 
-FinTrack includes a comprehensive quality gate verifying TypeScript types, linting rules, unit tests, and financial accounting invariants:
+FinTrack includes quality checks verifying TypeScript types, linting rules, and production PWA output:
 
 ```bash
-# Run all verification checks (typecheck + lint + tests + accounting invariants + build)
+# Run all verification checks (typecheck + lint + build)
 npm run verify
 
-# Run unit tests with Vitest
-npm test
+# Typecheck only
+npm run typecheck
 
-# Run financial accounting invariant test suite
-npm run test:accounting
+# Lint only
+npm run lint
 ```
 
 ### Production Build
@@ -166,18 +165,11 @@ npm run preview
 
 ## 🛡️ CI/CD Quality Gate
 
-Every commit pushed to the repository is automatically validated by our multi-stage GitHub Actions pipeline:
+Every commit pushed to the repository is automatically validated by the GitHub Actions pipeline:
 
 1. **Code Integrity & Type Check:** Strict `tsc --noEmit`, Oxlint analysis, and secret leak scanning.
-2. **Financial Accounting & Unit Tests:** Vitest test suite and double-entry arithmetic invariant verifications.
-3. **Production Build & PWA Audit:** Production minification and PWA asset/manifest validation.
-4. **Deployment Gate:** Automatic continuous deployment via Netlify.
-
----
-
-## 📄 License
-
-This project is open-source software licensed under the [MIT License](LICENSE).
+2. **Production Build & PWA Audit:** Production minification and PWA asset/manifest validation.
+3. **Deployment Gate:** Automatic continuous deployment via Netlify.
 
 ---
 

@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db } from "../db";
+import { toLocalDateKey } from "../utils/budgetCycle";
 import {
   calculateAvailableToSpend,
   recordTransaction,
@@ -59,7 +60,9 @@ export function useFinanceData() {
 
   const dueCommitments = useMemo(() => {
     const today = new Date();
-    const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+    const currentMonthKey =
+      toLocalDateKey(today).slice(0, 7) ||
+      `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
 
     return recurringCommitments.filter((comm) => {
       if (!comm.isActive) return false;
@@ -80,7 +83,8 @@ export function useFinanceData() {
       const alreadyPaid = transactions.some(
         (tx) =>
           tx.recurringCommitmentId === comm.id &&
-          tx.date.slice(0, 7) === currentMonthKey,
+          (toLocalDateKey(tx.date)?.slice(0, 7) || tx.date.slice(0, 7)) ===
+            currentMonthKey,
       );
       return !alreadyPaid;
     });
@@ -89,7 +93,12 @@ export function useFinanceData() {
   const confirmRecurringCommitment = async (comm: RecurringCommitment) => {
     const isRD = comm.type === "recurring_investment";
     const isEmi = comm.type === "emi";
-    const destAccount = comm.toAccountId || (isRD ? "acc_iccsl_rd" : undefined);
+    const fallbackInvestmentAcc = isRD
+      ? accounts.find((a) => !a.isArchived && a.id === "acc_iccsl_rd") ||
+        accounts.find((a) => !a.isArchived && a.type === "investment")
+      : undefined;
+    const destAccount =
+      comm.toAccountId || (isRD ? fallbackInvestmentAcc?.id : undefined);
     const isTransfer = isRD && Boolean(destAccount);
 
     // Ensure EMI commitments mark under Debt & EMIs if no specific category was set,
@@ -102,6 +111,20 @@ export function useFinanceData() {
         ? comm.categoryId || "cat_investments"
         : comm.categoryId;
 
+    const destAccName = accounts
+      .find((a) => a.id === destAccount)
+      ?.name?.toLowerCase();
+    const inferredSubId =
+      comm.subcategoryId ||
+      (resolvedCategoryId === "cat_investments"
+        ? subcategories.find(
+            (s) =>
+              s.categoryId === "cat_investments" &&
+              ((destAccName && s.name.toLowerCase() === destAccName) ||
+                comm.name.toLowerCase().includes(s.name.toLowerCase())),
+          )?.id
+        : undefined);
+
     const tx: Transaction = {
       id: `tx_rec_${Date.now()}`,
       type: isTransfer ? "transfer" : "expense",
@@ -111,7 +134,7 @@ export function useFinanceData() {
       accountId: comm.accountId,
       toAccountId: isTransfer ? destAccount : undefined,
       categoryId: resolvedCategoryId,
-      subcategoryId: comm.subcategoryId,
+      subcategoryId: inferredSubId,
       personalExpenseAmount: isRD || isTransfer ? 0 : comm.amount,
       isShared: false,
       paidByPersonId: "user",
@@ -143,7 +166,7 @@ export function useFinanceData() {
     await deleteTransaction(db, txId);
   };
 
-  const simulateFriendSettlement = async (
+  const recordFriendSettlement = async (
     personId: string,
     personName: string,
     amount: number,
@@ -198,6 +221,6 @@ export function useFinanceData() {
     dueCommitments,
     confirmRecurringCommitment,
     deleteTransactionWithRevert,
-    simulateFriendSettlement,
+    recordFriendSettlement,
   };
 }
