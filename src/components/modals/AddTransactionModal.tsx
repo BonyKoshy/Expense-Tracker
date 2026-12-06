@@ -1,6 +1,5 @@
 import { useState, useEffect, useId, useCallback } from "react";
 import {
-  X,
   CreditCard,
   ArrowRightLeft,
   Users,
@@ -13,6 +12,7 @@ import {
   ArrowLeft,
   Delete,
 } from "lucide-react";
+import { BottomSheet } from "@/components/ui/BottomSheet";
 import type {
   Account,
   Category,
@@ -24,9 +24,10 @@ import type {
   SplitMode,
   TransactionSplit,
 } from "@/types";
-import { recordTransaction } from "@/services/accountingEngine";
+import { recordTransaction, updateTransaction } from "@/services/accountingEngine";
 import { db } from "@/db";
 import { formatINR } from "@/utils/formatters";
+import { toLocalDateKey } from "@/utils/budgetCycle";
 import { evaluateExpression, handleKeypadInput } from "@/utils/calculator";
 
 interface AddTransactionModalProps {
@@ -37,6 +38,9 @@ interface AddTransactionModalProps {
   subcategories: Subcategory[];
   people: Person[];
   groups: Group[];
+  initialType?: TransactionType;
+  initialPersonId?: string;
+  editingTx?: Transaction | null;
   onSuccess?: (msg: string) => void;
 }
 
@@ -48,6 +52,9 @@ export function AddTransactionModal({
   subcategories,
   people,
   groups,
+  initialType,
+  initialPersonId,
+  editingTx,
   onSuccess,
 }: AddTransactionModalProps) {
   // Two-step flow: 1. Calculator / Amount Entry -> 2. Transaction Details
@@ -82,6 +89,8 @@ export function AddTransactionModal({
   const [splitInlineError, setSplitInlineError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const formId = useId();
+  const idPrefix = useId();
 
   const payerPerson = people.find((p) => p.id === paidByPersonId);
 
@@ -89,14 +98,66 @@ export function AddTransactionModal({
   const evaluatedAmount = evaluateExpression(calcExpr);
   const totalAmount = parseFloat(amountStr) || evaluatedAmount || 0;
 
-  // Whenever modal opens, reset to calculator step
+  // Whenever modal opens, initialize for either editing or new transaction
   useEffect(() => {
-    if (isOpen) {
-      setStep("calculator");
-      setCalcExpr(amountStr && parseFloat(amountStr) > 0 ? amountStr : "0");
-      setError(null);
+    if (!isOpen) return;
+    setError(null);
+    setSplitInlineError(null);
+
+    if (editingTx) {
+      setStep("details");
+      const amtStr = String(editingTx.amount || 0);
+      setAmountStr(amtStr);
+      setCalcExpr(amtStr);
+      setType(editingTx.type);
+      setTitle(editingTx.title);
+      setAccountId(editingTx.accountId || accounts[0]?.id || "");
+      setToAccountId(editingTx.toAccountId || accounts[1]?.id || "");
+      setCategoryId(editingTx.categoryId || categories[0]?.id || "");
+      setSubcategoryId(editingTx.subcategoryId || "");
+      setDate(toLocalDateKey(editingTx.date) || new Date().toISOString().slice(0, 10));
+      setNotes(editingTx.notes || "");
+      setTagsStr((editingTx.tags || []).join(", "));
+      setSelectedGroupId(editingTx.groupId || "");
+      setPaidByPersonId(editingTx.paidByPersonId || "user");
+
+      if (
+        editingTx.type === "settlement_received" ||
+        editingTx.type === "settlement_paid" ||
+        editingTx.type === "lent"
+      ) {
+        const friendId =
+          editingTx.splits?.[0]?.personId ||
+          (editingTx.paidByPersonId !== "user" ? editingTx.paidByPersonId : "") ||
+          people[0]?.id ||
+          "";
+        setSettlementPersonId(friendId);
+      }
+
+      if (editingTx.type === "shared_expense" && editingTx.splits?.length) {
+        const participantIds = editingTx.splits.map((s) => s.personId);
+        setSelectedParticipants(participantIds);
+        const splitMap: Record<string, string> = {};
+        for (const s of editingTx.splits) {
+          splitMap[s.personId] = String(s.amount);
+        }
+        setSplitMode("exact");
+        setCustomSplits(splitMap);
+      }
+      return;
     }
-  }, [isOpen, amountStr]);
+
+    setStep("calculator");
+    setCalcExpr(amountStr && parseFloat(amountStr) > 0 ? amountStr : "0");
+    if (initialType) {
+      setType(initialType);
+    }
+    if (initialPersonId) {
+      setSettlementPersonId(initialPersonId);
+    } else if (!settlementPersonId && people[0]?.id) {
+      setSettlementPersonId(people[0].id);
+    }
+  }, [isOpen, editingTx, initialType, initialPersonId]);
 
   const handleClose = useCallback(() => {
     setStep("calculator");
@@ -391,6 +452,16 @@ export function AddTransactionModal({
       }
     }
 
+    if (
+      (type === "settlement_received" ||
+        type === "settlement_paid" ||
+        type === "lent") &&
+      !settlementPersonId
+    ) {
+      setError("Please add or select a friend first.");
+      return;
+    }
+
     if (type === "transfer" && accountId === toAccountId) {
       setError(
         "Source and destination accounts must be different for transfers.",
@@ -434,10 +505,21 @@ export function AddTransactionModal({
             isSettled: true,
           },
         ];
+      } else if (type === "lent") {
+        finalPersonalExpense = 0; // Lending is an asset transfer to receivables, NOT an expense
+        finalSplits = [
+          {
+            personId: settlementPersonId,
+            amount: totalAmount,
+            isSettled: false,
+          },
+        ];
       }
 
       const tx: Transaction = {
-        id: `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: editingTx
+          ? editingTx.id
+          : `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         type,
         title: title.trim(),
         date: new Date(date).toISOString(),
@@ -470,22 +552,34 @@ export function AddTransactionModal({
         splits: finalSplits,
         notes: notes.trim() || undefined,
         tags: tags.length ? tags : undefined,
-        createdAt: new Date().toISOString(),
+        isRecurring: editingTx?.isRecurring,
+        recurringCommitmentId: editingTx?.recurringCommitmentId,
+        createdAt: editingTx?.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
-      await recordTransaction(db, tx);
+      if (editingTx) {
+        await updateTransaction(db, editingTx, tx);
+      } else {
+        await recordTransaction(db, tx);
+      }
 
       if (onSuccess) {
         const payerName = payerPerson?.name || "Friend";
+        const targetFriendName =
+          people.find((p) => p.id === settlementPersonId)?.name || "Friend";
         onSuccess(
-          type === "shared_expense"
-            ? paidByPersonId !== "user"
-              ? `Shared expense logged: ${formatINR(totalAmount)} owed to ${payerName}.`
-              : `Shared expense logged: ${formatINR(totalAmount)} total, personal share ${formatINR(finalPersonalExpense)}.`
-            : type === "settlement_received"
-              ? `Settlement recorded: ${formatINR(totalAmount)} received without impacting income.`
-              : `Transaction "${tx.title}" recorded successfully.`,
+          editingTx
+            ? `Transaction "${tx.title}" updated and balances reconciled.`
+            : type === "shared_expense"
+              ? paidByPersonId !== "user"
+                ? `Shared expense logged: ${formatINR(totalAmount)} owed to ${payerName}.`
+                : `Shared expense logged: ${formatINR(totalAmount)} total, personal share ${formatINR(finalPersonalExpense)}.`
+              : type === "settlement_received"
+                ? `Settlement recorded: ${formatINR(totalAmount)} received without impacting income.`
+                : type === "lent"
+                  ? `Lent ${formatINR(totalAmount)} to ${targetFriendName}. Added to receivables.`
+                  : `Transaction "${tx.title}" recorded successfully.`,
         );
       }
 
@@ -500,730 +594,692 @@ export function AddTransactionModal({
     }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="bg-[#16171c] border border-[#23252c] rounded-t-[28px] sm:rounded-[28px] w-full max-w-xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 sm:zoom-in-95 duration-150">
-        {/* Android 17 Drag Handle */}
-        <div className="w-10 h-1 rounded-full bg-[#23252c] mx-auto mt-3 mb-1 shrink-0 sm:hidden" />
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={handleClose}
+      title={
+        editingTx
+          ? "Edit Transaction"
+          : step === "calculator"
+            ? "Enter Amount"
+            : "Transaction Details"
+      }
+      subtitle={
+        editingTx
+          ? "Update details and reconcile balances"
+          : step === "calculator"
+            ? "Step 1 of 2 · Calculate or enter amount"
+            : "Step 2 of 2 · Categorize, split, and record"
+      }
+      icon={<Calculator className="h-5 w-5" />}
+      leadingAction={
+        step === "details" ? (
+          <button
+            type="button"
+            onClick={() => {
+              setCalcExpr(amountStr || "0");
+              setStep("calculator");
+            }}
+            className="h-11 w-11 -ml-1 rounded-full bg-[#1e2028] hover:bg-[#262934] text-[#a8c7fa] flex items-center justify-center transition-colors shrink-0"
+            title="Back to Calculator"
+            aria-label="Back to Calculator"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+        ) : undefined
+      }
+      footer={
+        step === "calculator" ? (
+          <button
+            type="button"
+            disabled={evaluatedAmount <= 0}
+            onClick={goToDetailsStep}
+            className={`w-full min-h-[48px] px-6 rounded-full font-semibold text-sm flex items-center justify-center gap-2 transition-transform active:scale-[0.98] ${
+              evaluatedAmount > 0
+                ? "bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f]"
+                : "bg-[#1e2028] text-[#9b9ea9] cursor-not-allowed"
+            }`}
+          >
+            <span>
+              {evaluatedAmount > 0
+                ? `Next: Add Details (${formatINR(evaluatedAmount)})`
+                : "Enter an amount to continue"}
+            </span>
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCalcExpr(amountStr || "0");
+                setStep("calculator");
+              }}
+              aria-label="Back to Calculator"
+              className="min-h-[44px] min-w-[44px] px-3.5 rounded-full text-xs font-medium text-[#c4c7d0] hover:bg-[#1e2028] flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span className="hidden sm:inline">Calculator</span>
+            </button>
 
-        {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-[#23252c] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            {step === "details" ? (
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  setCalcExpr(amountStr || "0");
-                  setStep("calculator");
-                }}
-                className="p-2 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] text-[#a8c7fa] border border-[#262830] transition-colors"
-                title="Back to Calculator"
-                aria-label="Back to Calculator"
+                onClick={handleClose}
+                disabled={isSubmitting}
+                className="min-h-[44px] px-4 rounded-full text-xs sm:text-sm font-medium text-[#c4c7d0] hover:bg-[#1e2028] transition-colors"
               >
-                <ArrowLeft className="h-4 w-4" />
+                Cancel
               </button>
-            ) : (
-              <div className="p-2 rounded-2xl bg-[#1a1c22] text-[#a8c7fa] border border-[#262830]">
-                <Calculator className="h-5 w-5" />
-              </div>
-            )}
-            <div>
-              <h2 className="text-base font-semibold text-[#e2e2e7] m-0">
-                {step === "calculator" ? "Enter Amount" : "Transaction Details"}
-              </h2>
-              <p className="text-xs text-[#90929d] mt-0.5">
-                {step === "calculator"
-                  ? "Calculate amount directly or enter total"
-                  : "Categorize, split, and record"}
-              </p>
+              <button
+                type="submit"
+                form={formId}
+                disabled={isSubmitting}
+                className="min-h-[44px] px-5 sm:px-6 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] active:scale-95 text-[#062e6f] text-xs sm:text-sm font-semibold transition-all flex items-center gap-1.5"
+              >
+                <CheckCircle className="h-4 w-4" />
+                <span>
+                  {isSubmitting
+                    ? "Saving..."
+                    : editingTx
+                      ? "Save Changes"
+                      : "Save"}
+                </span>
+              </button>
             </div>
           </div>
-          <button
-            onClick={handleClose}
-            className="h-9 w-9 rounded-full flex items-center justify-center text-[#c4c6cf] hover:text-[#e2e2e7] hover:bg-[#1a1c22] transition-colors"
-            aria-label="Close"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* STEP 1: CALCULATOR VIEW */}
-        {step === "calculator" && (
-          <div className="p-5 flex flex-col gap-4 overflow-y-auto">
-            {error && (
-              <div className="p-3 rounded-2xl bg-[#2b1b1d] border border-[#48282b] text-[#f2b8b5] text-xs flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 text-[#f2b8b5]" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            {/* Quick Transaction Type Chips */}
-            <div>
-              <div className="flex items-center justify-between mb-2.5">
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf]">
-                  Transaction Type
-                </label>
-                <span className="text-xs text-[#90929d]">Step 1 of 2</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setType("shared_expense")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "shared_expense"
-                      ? "bg-[#1a2536] text-[#d3e3fd] border border-[#263750]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830] border border-transparent"
-                  }`}
-                >
-                  <Users className="h-4 w-4" />
-                  <span>Shared Split</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("expense")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "expense"
-                      ? "bg-[#1a2536] text-[#d3e3fd] border border-[#263750]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830] border border-transparent"
-                  }`}
-                >
-                  <ArrowUpRight className="h-4 w-4" />
-                  <span>Personal Expense</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("settlement_received")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "settlement_received"
-                      ? "bg-[#15241b] text-[#a8dab5] border border-[#22382a]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830] border border-transparent"
-                  }`}
-                >
-                  <ArrowDownLeft className="h-4 w-4" />
-                  <span>Settlement</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("transfer")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "transfer"
-                      ? "bg-[#1a2536] text-[#d3e3fd] border border-[#263750]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830] border border-transparent"
-                  }`}
-                >
-                  <ArrowRightLeft className="h-4 w-4" />
-                  <span>Transfer</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("credit_card_payment")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "credit_card_payment"
-                      ? "bg-[#1a2536] text-[#d3e3fd] border border-[#263750]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830] border border-transparent"
-                  }`}
-                >
-                  <CreditCard className="h-4 w-4" />
-                  <span>CC Bill</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("income")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "income"
-                      ? "bg-[#15241b] text-[#a8dab5] border border-[#22382a]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830] border border-transparent"
-                  }`}
-                >
-                  <ArrowDownLeft className="h-4 w-4" />
-                  <span>Income</span>
-                </button>
-              </div>
+        )
+      }
+    >
+      {/* STEP 1: CALCULATOR VIEW */}
+      {step === "calculator" && (
+        <div className="flex flex-col gap-2 sm:gap-3">
+          {error && (
+            <div
+              role="alert"
+              className="p-2.5 rounded-2xl bg-[#2d191b] border border-[#52272c] text-[#f2b8b5] text-xs flex items-center gap-2"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
             </div>
+          )}
 
-            {/* Calculator Display Screen */}
-            <div className="bg-[#111216] border border-[#23252c] rounded-3xl p-5 sm:p-6 flex flex-col justify-between min-h-[120px] shadow-inner">
-              {/* Live Formula / Calculation Line */}
-              <div className="text-right text-sm font-mono text-[#90929d] min-h-[1.5rem] truncate select-all">
-                {calcExpr !== "0" &&
-                (calcExpr.includes("+") ||
-                  calcExpr.includes("-") ||
-                  calcExpr.includes("×") ||
-                  calcExpr.includes("÷")) ? (
-                  <span className="flex items-center justify-end gap-2">
+          {/* Quick Transaction Type Rail */}
+          <div
+            className="flex sm:flex-wrap items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5"
+            aria-label="Transaction type"
+          >
+              <button
+                type="button"
+                onClick={() => setType("shared_expense")}
+                className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                  type === "shared_expense"
+                    ? "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]"
+                    : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Shared Split</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType("expense")}
+                className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                  type === "expense"
+                    ? "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]"
+                    : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                }`}
+              >
+                <ArrowUpRight className="h-3.5 w-3.5" />
+                <span>Expense</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType("lent")}
+                className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                  type === "lent"
+                    ? "bg-[#2b1f16] text-[#ffb787] border-[#463122]"
+                    : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                }`}
+              >
+                <ArrowUpRight className="h-3.5 w-3.5" />
+                <span>Lent</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType("settlement_received")}
+                className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                  type === "settlement_received"
+                    ? "bg-[#14251b] text-[#a8dab5] border-[#233d2d]"
+                    : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                }`}
+              >
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+                <span>Settlement</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType("transfer")}
+                className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                  type === "transfer"
+                    ? "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]"
+                    : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                }`}
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                <span>Transfer</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType("credit_card_payment")}
+                className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                  type === "credit_card_payment"
+                    ? "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]"
+                    : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                }`}
+              >
+                <CreditCard className="h-3.5 w-3.5" />
+                <span>CC Bill</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setType("income")}
+                className={`shrink-0 min-h-[44px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                  type === "income"
+                    ? "bg-[#14251b] text-[#a8dab5] border-[#233d2d]"
+                    : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                }`}
+              >
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+                <span>Income</span>
+              </button>
+          </div>
+
+          {/* Calculator Display Screen */}
+          <div className="bg-[#121318] rounded-2xl sm:rounded-3xl px-4 py-2.5 sm:p-5 flex flex-col justify-center min-h-[64px] sm:min-h-[96px]">
+            {calcExpr !== "0" &&
+              (calcExpr.includes("+") ||
+                calcExpr.includes("-") ||
+                calcExpr.includes("×") ||
+                calcExpr.includes("÷")) && (
+                <div className="text-right text-xs sm:text-sm font-mono text-[#9b9ea9] truncate mb-0.5">
+                  <span className="inline-flex items-center justify-end gap-1.5">
                     <span>{calcExpr}</span>
                     <span className="text-[#a8c7fa] font-bold">=</span>
                   </span>
-                ) : (
-                  <span className="text-xs uppercase tracking-wider text-[#90929d]/70 font-sans font-medium">
-                    Tap numbers or calculate
-                  </span>
-                )}
-              </div>
+                </div>
+              )}
 
-              {/* Evaluated Total Amount Display */}
-              <div className="flex items-baseline justify-end gap-2 mt-1 overflow-x-auto no-scrollbar">
-                <span className="text-3xl sm:text-4xl font-bold font-mono text-[#a8c7fa] select-none">
-                  ₹
-                </span>
-                <span
-                  className={`text-4xl sm:text-5xl font-bold font-mono tracking-tight select-all ${
-                    evaluatedAmount > 0 ? "text-[#e2e2e7]" : "text-[#90929d]"
-                  }`}
-                >
-                  {evaluatedAmount > 0
-                    ? evaluatedAmount.toLocaleString("en-IN", {
-                        minimumFractionDigits: calcExpr.includes(".") ? 2 : 0,
-                        maximumFractionDigits: 2,
-                      })
-                    : "0"}
-                </span>
-              </div>
-            </div>
-
-            {/* Tactile Material 3 Keypad Grid */}
-            <div className="grid grid-cols-4 gap-2.5 sm:gap-3 select-none">
-              {/* Row 1: Clear, Divide, Multiply, Backspace */}
-              <button
-                type="button"
-                onClick={() => handleKeypad("C")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#2b1b1d] hover:bg-[#3d2427] active:scale-95 text-[#f2b8b5] font-bold text-lg sm:text-xl border border-[#48282b] flex items-center justify-center transition-all shadow-sm"
-              >
-                C
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("÷")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-2xl border border-[#263750] flex items-center justify-center transition-all shadow-sm"
-              >
-                ÷
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("×")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-2xl border border-[#263750] flex items-center justify-center transition-all shadow-sm"
-              >
-                ×
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("⌫")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#c4c6cf] font-medium border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-                aria-label="Backspace"
-              >
-                <Delete className="h-6 w-6" />
-              </button>
-
-              {/* Row 2: 7, 8, 9, Minus */}
-              <button
-                type="button"
-                onClick={() => handleKeypad("7")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                7
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("8")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                8
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("9")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                9
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("-")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-2xl border border-[#263750] flex items-center justify-center transition-all shadow-sm"
-              >
-                −
-              </button>
-
-              {/* Row 3: 4, 5, 6, Plus */}
-              <button
-                type="button"
-                onClick={() => handleKeypad("4")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                4
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("5")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                5
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("6")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                6
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("+")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-2xl border border-[#263750] flex items-center justify-center transition-all shadow-sm"
-              >
-                +
-              </button>
-
-              {/* Row 4: 1, 2, 3, Decimal */}
-              <button
-                type="button"
-                onClick={() => handleKeypad("1")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                1
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("2")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                2
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("3")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                3
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad(".")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-bold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                .
-              </button>
-
-              {/* Row 5: 00, 0, Equals (Col-span-2) */}
-              <button
-                type="button"
-                onClick={() => handleKeypad("00")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                00
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("0")}
-                className="h-14 sm:h-16 rounded-2xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#e2e2e7] font-semibold text-2xl border border-[#23252c] flex items-center justify-center transition-all shadow-sm"
-              >
-                0
-              </button>
-              <button
-                type="button"
-                onClick={() => handleKeypad("=")}
-                className="col-span-2 h-14 sm:h-16 rounded-2xl bg-[#a8c7fa] hover:bg-[#b8d4ff] active:scale-95 text-[#003062] font-bold text-2xl flex items-center justify-center transition-all shadow-md"
-              >
-                =
-              </button>
-            </div>
-
-            {/* Next Action Button */}
-            <div className="pt-1.5">
-              <button
-                type="button"
-                disabled={evaluatedAmount <= 0}
-                onClick={goToDetailsStep}
-                className={`w-full py-4 px-6 rounded-2xl font-bold text-base flex items-center justify-center gap-2.5 shadow-lg transition-all active:scale-[0.98] ${
-                  evaluatedAmount > 0
-                    ? "bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#003062] cursor-pointer"
-                    : "bg-[#1a1c22] text-[#60636d] border border-[#23252c] cursor-not-allowed"
+            <div className="flex items-baseline justify-end gap-1.5 overflow-x-auto scrollbar-none">
+              <span className="text-2xl sm:text-3xl font-bold font-mono text-[#a8c7fa] select-none">
+                ₹
+              </span>
+              <span
+                className={`text-3xl sm:text-4xl font-bold font-mono tracking-tight leading-none ${
+                  evaluatedAmount > 0 ? "text-[#e4e5ea]" : "text-[#9b9ea9]"
                 }`}
               >
-                <span>
-                  {evaluatedAmount > 0
-                    ? `Next: Add Details (${formatINR(evaluatedAmount)})`
-                    : "Enter an amount to continue"}
-                </span>
-                <ArrowRight className="h-5 w-5" />
-              </button>
+                {evaluatedAmount > 0
+                  ? evaluatedAmount.toLocaleString("en-IN", {
+                      minimumFractionDigits: calcExpr.includes(".") ? 2 : 0,
+                      maximumFractionDigits: 2,
+                    })
+                  : "0"}
+              </span>
             </div>
           </div>
-        )}
 
-        {/* STEP 2: TRANSACTION DETAILS VIEW */}
-        {step === "details" && (
-          <form
-            onSubmit={handleSubmit}
-            className="p-5 overflow-y-auto space-y-4"
-          >
-            {error && (
-              <div className="p-3 rounded-2xl bg-[#2b1b1d] border border-[#48282b] text-[#f2b8b5] text-xs flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0 text-[#f2b8b5]" />
-                <span>{error}</span>
-              </div>
-            )}
+          {/* Tactile Material 3 Keypad Grid (fits completely above fold at 320x568) */}
+          <div className="grid grid-cols-4 gap-1.5 sm:gap-2 select-none">
+            <button
+              type="button"
+              onClick={() => handleKeypad("C")}
+              aria-label="Clear"
+              className="h-11 sm:h-14 rounded-2xl bg-[#2d191b] hover:bg-[#3d2427] active:scale-95 text-[#f2b8b5] font-bold text-base sm:text-lg flex items-center justify-center transition-transform"
+            >
+              C
+            </button>
+            <button
+              type="button"
+              onClick={() => handleKeypad("÷")}
+              aria-label="Divide"
+              className="h-11 sm:h-14 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-lg sm:text-xl flex items-center justify-center transition-transform"
+            >
+              ÷
+            </button>
+            <button
+              type="button"
+              onClick={() => handleKeypad("×")}
+              aria-label="Multiply"
+              className="h-11 sm:h-14 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-lg sm:text-xl flex items-center justify-center transition-transform"
+            >
+              ×
+            </button>
+            <button
+              type="button"
+              onClick={() => handleKeypad("⌫")}
+              aria-label="Backspace"
+              className="h-11 sm:h-14 rounded-2xl bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#c4c7d0] flex items-center justify-center transition-transform"
+            >
+              <Delete className="h-5 w-5" />
+            </button>
 
-            {/* Calculated Amount Hero Summary Card */}
-            <div className="bg-[#111216] border border-[#23252c] rounded-2xl p-3 sm:p-4 flex items-center justify-between gap-3 shadow-inner">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-xl bg-[#1a2536] text-[#a8c7fa] border border-[#263750]">
-                  <Calculator className="h-5 w-5" />
-                </div>
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#90929d]">
-                    {type === "shared_expense" && paidByPersonId !== "user"
-                      ? "Your Share (Amount You Owe)"
-                      : "Calculated Amount"}
-                  </div>
-                  <div className="text-xl sm:text-2xl font-bold font-mono text-[#a8c7fa]">
-                    {formatINR(totalAmount)}
-                  </div>
-                </div>
-              </div>
+            {["7", "8", "9"].map((d) => (
               <button
+                key={d}
                 type="button"
-                onClick={() => {
-                  setCalcExpr(amountStr || "0");
-                  setStep("calculator");
-                }}
-                className="px-3.5 py-2 rounded-xl bg-[#1a1c22] hover:bg-[#262830] active:scale-95 text-[#c4c6cf] hover:text-[#e2e2e7] text-xs font-medium border border-[#23252c] flex items-center gap-1.5 transition-all"
-                title="Recalculate or edit amount in calculator"
+                onClick={() => handleKeypad(d)}
+                className="h-11 sm:h-14 rounded-2xl bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#e4e5ea] font-semibold text-lg sm:text-xl flex items-center justify-center transition-transform"
               >
-                <Calculator className="h-3.5 w-3.5 text-[#a8c7fa]" />
-                <span>Recalculate</span>
+                {d}
               </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => handleKeypad("-")}
+              aria-label="Subtract"
+              className="h-11 sm:h-14 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-lg sm:text-xl flex items-center justify-center transition-transform"
+            >
+              −
+            </button>
+
+            {["4", "5", "6"].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => handleKeypad(d)}
+                className="h-11 sm:h-14 rounded-2xl bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#e4e5ea] font-semibold text-lg sm:text-xl flex items-center justify-center transition-transform"
+              >
+                {d}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => handleKeypad("+")}
+              aria-label="Add"
+              className="h-11 sm:h-14 rounded-2xl bg-[#1a2536] hover:bg-[#22334a] active:scale-95 text-[#a8c7fa] font-bold text-lg sm:text-xl flex items-center justify-center transition-transform"
+            >
+              +
+            </button>
+
+            {["1", "2", "3"].map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => handleKeypad(d)}
+                className="h-11 sm:h-14 rounded-2xl bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#e4e5ea] font-semibold text-lg sm:text-xl flex items-center justify-center transition-transform"
+              >
+                {d}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => handleKeypad(".")}
+              aria-label="Decimal point"
+              className="h-11 sm:h-14 rounded-2xl bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#e4e5ea] font-bold text-lg sm:text-xl flex items-center justify-center transition-transform"
+            >
+              .
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleKeypad("00")}
+              className="h-11 sm:h-14 rounded-2xl bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#e4e5ea] font-semibold text-base sm:text-lg flex items-center justify-center transition-transform"
+            >
+              00
+            </button>
+            <button
+              type="button"
+              onClick={() => handleKeypad("0")}
+              className="h-11 sm:h-14 rounded-2xl bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#e4e5ea] font-semibold text-lg sm:text-xl flex items-center justify-center transition-transform"
+            >
+              0
+            </button>
+            <button
+              type="button"
+              onClick={() => handleKeypad("=")}
+              aria-label="Equals"
+              className="col-span-2 h-11 sm:h-14 rounded-2xl bg-[#a8c7fa] hover:bg-[#b8d4ff] active:scale-95 text-[#062e6f] font-bold text-lg sm:text-xl flex items-center justify-center transition-transform"
+            >
+              =
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* STEP 2: TRANSACTION DETAILS VIEW */}
+      {step === "details" && (
+        <form id={formId} onSubmit={handleSubmit} className="space-y-4">
+          {error && (
+            <div
+              role="alert"
+              className="p-3 rounded-2xl bg-[#2d191b] border border-[#52272c] text-[#f2b8b5] text-xs flex items-center gap-2"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{error}</span>
             </div>
+          )}
 
-            {/* Transaction Type Selector Chips */}
-            <div>
-              <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-2">
-                Transaction Type
-              </label>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setType("shared_expense")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "shared_expense"
-                      ? "bg-[#1a2536] text-[#d3e3fd]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830]"
-                  }`}
-                >
-                  <Users className="h-4 w-4" />
-                  <span>Shared Split</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("expense")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "expense"
-                      ? "bg-[#1a2536] text-[#d3e3fd]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830]"
-                  }`}
-                >
-                  <ArrowUpRight className="h-4 w-4" />
-                  <span>Personal Expense</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("settlement_received")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "settlement_received"
-                      ? "bg-[#15241b] text-[#a8dab5]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830]"
-                  }`}
-                >
-                  <ArrowDownLeft className="h-4 w-4" />
-                  <span>Settlement Received</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("settlement_paid")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "settlement_paid"
-                      ? "bg-[#3b2d18] text-[#ffb77c]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830]"
-                  }`}
-                >
-                  <ArrowRightLeft className="h-4 w-4" />
-                  <span>Settlement Paid</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("transfer")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "transfer"
-                      ? "bg-[#1a2536] text-[#d3e3fd]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830]"
-                  }`}
-                >
-                  <ArrowRightLeft className="h-4 w-4" />
-                  <span>Transfer</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("credit_card_payment")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "credit_card_payment"
-                      ? "bg-[#1a2536] text-[#d3e3fd]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830]"
-                  }`}
-                >
-                  <CreditCard className="h-4 w-4" />
-                  <span>CC Payment</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setType("income")}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs sm:text-sm font-medium transition-all ${
-                    type === "income"
-                      ? "bg-[#15241b] text-[#a8dab5]"
-                      : "bg-[#1a1c22] text-[#c4c6cf] hover:bg-[#262830]"
-                  }`}
-                >
-                  <ArrowDownLeft className="h-4 w-4" />
-                  <span>Income</span>
-                </button>
+          {/* Calculated Amount Summary */}
+          <div className="bg-[#121318] rounded-2xl p-3.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9b9ea9]">
+                {type === "shared_expense" && paidByPersonId !== "user"
+                  ? "Your Share (Amount You Owe)"
+                  : "Transaction Amount"}
+              </div>
+              <div className="text-xl sm:text-2xl font-bold font-mono text-[#a8c7fa] mt-0.5 truncate">
+                {formatINR(totalAmount)}
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCalcExpr(amountStr || "0");
+                setStep("calculator");
+              }}
+              className="min-h-[44px] px-3.5 rounded-full bg-[#1e2028] hover:bg-[#262934] active:scale-95 text-[#e4e5ea] text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              <Calculator className="h-4 w-4 text-[#a8c7fa]" />
+              <span>Recalculate</span>
+            </button>
+          </div>
 
-            {/* Description & Amount Inputs */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2">
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                  Description
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  required
-                  placeholder={
-                    type === "shared_expense"
-                      ? "Groceries, dinner..."
+          {/* Transaction Type Chips */}
+          <div>
+            <span className="text-xs font-medium text-[#c4c7d0] block mb-2">
+              Transaction Type
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: "shared_expense" as TransactionType, label: "Shared Split", icon: <Users className="h-3.5 w-3.5" />, active: "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]" },
+                { id: "expense" as TransactionType, label: "Personal Expense", icon: <ArrowUpRight className="h-3.5 w-3.5" />, active: "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]" },
+                { id: "lent" as TransactionType, label: "Lent Money", icon: <ArrowUpRight className="h-3.5 w-3.5" />, active: "bg-[#2b1f16] text-[#ffb787] border-[#463122]" },
+                { id: "settlement_received" as TransactionType, label: "Settlement Received", icon: <ArrowDownLeft className="h-3.5 w-3.5" />, active: "bg-[#14251b] text-[#a8dab5] border-[#233d2d]" },
+                { id: "settlement_paid" as TransactionType, label: "Settlement Paid", icon: <ArrowRightLeft className="h-3.5 w-3.5" />, active: "bg-[#2b1f16] text-[#ffb787] border-[#463122]" },
+                { id: "transfer" as TransactionType, label: "Transfer", icon: <ArrowRightLeft className="h-3.5 w-3.5" />, active: "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]" },
+                { id: "credit_card_payment" as TransactionType, label: "CC Payment", icon: <CreditCard className="h-3.5 w-3.5" />, active: "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]" },
+                { id: "income" as TransactionType, label: "Income", icon: <ArrowDownLeft className="h-3.5 w-3.5" />, active: "bg-[#14251b] text-[#a8dab5] border-[#233d2d]" },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setType(item.id)}
+                  className={`min-h-[40px] flex items-center gap-1.5 px-3 rounded-full text-xs font-medium border transition-colors ${
+                    type === item.id
+                      ? item.active
+                      : "bg-[#121318] text-[#c4c7d0] hover:bg-[#1e2028] border-[#252730]"
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Description & Amount */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label
+                htmlFor={`${idPrefix}-title`}
+                className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+              >
+                Description
+              </label>
+              <input
+                id={`${idPrefix}-title`}
+                type="text"
+                autoFocus
+                required
+                placeholder={
+                  type === "shared_expense"
+                    ? "Groceries, dinner..."
+                    : type === "lent"
+                      ? "Money lent, cash loan..."
                       : type === "settlement_received" ||
                           type === "settlement_paid"
                         ? "GPay repayment..."
                         : type === "transfer"
                           ? "Transfer..."
                           : "Coffee, lunch..."
-                  }
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm sm:text-base text-[#e2e2e7] placeholder-[#90929d] focus:outline-none min-h-[48px]"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs sm:text-sm font-medium text-[#c4c6cf]">
-                    {type === "shared_expense" && paidByPersonId !== "user"
-                      ? `Your Share (${payerPerson?.name ? `Owed to ${payerPerson.name}` : "Owed"}) (₹)`
-                      : "Amount (₹)"}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCalcExpr(amountStr || "0");
-                      setStep("calculator");
-                    }}
-                    className="text-xs text-[#a8c7fa] hover:underline flex items-center gap-1 font-medium"
-                  >
-                    <Calculator className="h-3.5 w-3.5" />
-                    <span>Calc</span>
-                  </button>
-                </div>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  required
-                  placeholder="0.00"
-                  value={amountStr}
-                  onChange={(e) => {
-                    setAmountStr(e.target.value);
-                    setCalcExpr(e.target.value);
-                    setSplitInlineError(null);
-                  }}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm sm:text-base text-[#e2e2e7] font-mono placeholder-[#90929d] focus:outline-none min-h-[48px]"
-                />
-              </div>
+                }
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
+              />
             </div>
 
-            {/* Accounts & Category */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {type === "shared_expense" && paidByPersonId !== "user" ? (
-                <div>
-                  <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                    Payment Covered By
-                  </label>
-                  <div className="w-full bg-[#111216] border border-[#23252c] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] flex items-center justify-between min-h-[48px]">
-                    <span className="font-medium text-[#a8c7fa]">
-                      {payerPerson?.name || "Friend"} paid
-                    </span>
-                    <span className="text-xs text-[#90929d]">
-                      (No bank deduction)
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                    {type === "settlement_received"
-                      ? "Deposit into"
-                      : type === "transfer" || type === "credit_card_payment"
-                        ? "From Account"
-                        : "Paid from"}
-                  </label>
-                  <select
-                    value={accountId}
-                    onChange={(e) => setAccountId(e.target.value)}
-                    className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[48px]"
-                  >
-                    {accounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({formatINR(acc.balance)})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+            <div>
+              <label
+                htmlFor={`${idPrefix}-amount`}
+                className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+              >
+                {type === "shared_expense" && paidByPersonId !== "user"
+                  ? `Your Share (${payerPerson?.name || "Owed"}) (₹)`
+                  : "Amount (₹)"}
+              </label>
+              <input
+                id={`${idPrefix}-amount`}
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="0.01"
+                required
+                placeholder="0.00"
+                value={amountStr}
+                onChange={(e) => {
+                  setAmountStr(e.target.value);
+                  setCalcExpr(e.target.value);
+                  setSplitInlineError(null);
+                }}
+                className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] font-mono placeholder-[#9b9ea9] focus:outline-none"
+              />
+            </div>
+          </div>
 
-              {(type === "transfer" || type === "credit_card_payment") && (
-                <div>
-                  <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                    To Account
-                  </label>
-                  <select
-                    value={toAccountId}
-                    onChange={(e) => setToAccountId(e.target.value)}
-                    className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[48px]"
-                  >
-                    {accounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({formatINR(acc.balance)})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {(type === "expense" || type === "shared_expense") && (
-                <div>
-                  <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                    Category
-                  </label>
-                  <select
-                    value={categoryId}
-                    onChange={(e) => {
-                      setCategoryId(e.target.value);
-                      setSubcategoryId("");
-                    }}
-                    className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[48px]"
-                  >
-                    {categories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {(type === "expense" || type === "shared_expense") &&
-                availableSubcategories.length > 0 && (
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Subcategory
-                    </label>
-                    <select
-                      value={subcategoryId}
-                      onChange={(e) => setSubcategoryId(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[48px]"
-                    >
-                      <option value="">-- General --</option>
-                      {availableSubcategories.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-              {(type === "settlement_received" ||
-                type === "settlement_paid") && (
-                <div>
-                  <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                    {type === "settlement_received"
-                      ? "Friend Repaying"
-                      : "Friend You Are Repaying"}
-                  </label>
-                  <select
-                    value={settlementPersonId}
-                    onChange={(e) => setSettlementPersonId(e.target.value)}
-                    className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[48px]"
-                  >
-                    {people.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} (Balance:{" "}
-                        {p.netBalance > 0
-                          ? `Owes you ₹${p.netBalance}`
-                          : p.netBalance < 0
-                            ? `You owe ₹${Math.abs(p.netBalance)}`
-                            : "Settled ₹0"}
-                        )
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
+          {/* Accounts, Categories & Date */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {type === "shared_expense" && paidByPersonId !== "user" ? (
               <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                  Date
+                <span className="text-xs font-medium text-[#c4c7d0] block mb-1.5">
+                  Payment Covered By
+                </span>
+                <div className="w-full min-h-[48px] bg-[#121318] border border-[#252730] rounded-2xl px-4 text-sm text-[#e4e5ea] flex items-center justify-between">
+                  <span className="font-medium text-[#a8c7fa]">
+                    {payerPerson?.name || "Friend"} paid
+                  </span>
+                  <span className="text-xs text-[#9b9ea9]">No bank debit</span>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-account`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  {type === "settlement_received"
+                    ? "Deposit into"
+                    : type === "transfer" || type === "credit_card_payment"
+                      ? "From Account"
+                      : "Paid from"}
                 </label>
-                <input
-                  type="date"
-                  required
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[48px]"
-                />
+                <select
+                  id={`${idPrefix}-account`}
+                  value={accountId}
+                  onChange={(e) => setAccountId(e.target.value)}
+                  className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                >
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({formatINR(acc.balance)})
+                    </option>
+                  ))}
+                </select>
               </div>
+            )}
+
+            {(type === "transfer" || type === "credit_card_payment") && (
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-to-account`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  To Account
+                </label>
+                <select
+                  id={`${idPrefix}-to-account`}
+                  value={toAccountId}
+                  onChange={(e) => setToAccountId(e.target.value)}
+                  className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                >
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({formatINR(acc.balance)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {(type === "expense" || type === "shared_expense") && (
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-category`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Category
+                </label>
+                <select
+                  id={`${idPrefix}-category`}
+                  value={categoryId}
+                  onChange={(e) => {
+                    setCategoryId(e.target.value);
+                    setSubcategoryId("");
+                  }}
+                  className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {(type === "expense" || type === "shared_expense") &&
+              availableSubcategories.length > 0 && (
+                <div>
+                  <label
+                    htmlFor={`${idPrefix}-subcategory`}
+                    className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                  >
+                    Subcategory
+                  </label>
+                  <select
+                    id={`${idPrefix}-subcategory`}
+                    value={subcategoryId}
+                    onChange={(e) => setSubcategoryId(e.target.value)}
+                    className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                  >
+                    <option value="">-- General --</option>
+                    {availableSubcategories.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+            {(type === "settlement_received" ||
+              type === "settlement_paid" ||
+              type === "lent") && (
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-person`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  {type === "settlement_received"
+                    ? "Friend Repaying"
+                    : type === "lent"
+                      ? "Lent To (Friend)"
+                      : "Friend You Are Repaying"}
+                </label>
+                <select
+                  id={`${idPrefix}-person`}
+                  value={settlementPersonId}
+                  onChange={(e) => setSettlementPersonId(e.target.value)}
+                  className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                >
+                  {people.length === 0 && (
+                    <option value="">No friends added yet</option>
+                  )}
+                  {people.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} (
+                      {p.netBalance > 0
+                        ? `Owes ₹${p.netBalance}`
+                        : p.netBalance < 0
+                          ? `You owe ₹${Math.abs(p.netBalance)}`
+                          : "Settled ₹0"}
+                      )
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor={`${idPrefix}-date`}
+                className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+              >
+                Date
+              </label>
+              <input
+                id={`${idPrefix}-date`}
+                type="date"
+                required
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+              />
             </div>
+          </div>
 
             {/* SHARED EXPENSE SPLIT CONFIGURATION */}
             {type === "shared_expense" && (
-              <div className="bg-[#111216] border border-[#23252c] rounded-[24px] p-4 space-y-3.5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#23252c] pb-2.5">
+              <div className="bg-[#121318] rounded-[24px] p-4 space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#252730] pb-2.5">
                   <div className="flex items-center gap-2">
-                    <Users className="h-4 w-4 text-[#ffb77c]" />
-                    <span className="text-xs font-semibold text-[#e2e2e7]">
+                    <Users className="h-4 w-4 text-[#ffb787]" />
+                    <span className="text-xs font-semibold text-[#e4e5ea]">
                       Split Options
                     </span>
                   </div>
 
                   {paidByPersonId === "user" && (
                     <div className="flex items-center gap-2">
-                      <span className="text-xs text-[#90929d]">Group:</span>
+                      <label
+                        htmlFor={`${idPrefix}-group`}
+                        className="text-xs text-[#9b9ea9]"
+                      >
+                        Group:
+                      </label>
                       <select
+                        id={`${idPrefix}-group`}
                         value={selectedGroupId}
                         onChange={(e) => handleGroupChange(e.target.value)}
-                        className="bg-[#111216] border border-[#23252c] rounded-xl px-2.5 py-1 text-xs text-[#e2e2e7] focus:outline-none"
+                        className="min-h-[40px] bg-[#17181e] border border-[#252730] rounded-xl px-3 text-xs text-[#e4e5ea] focus:outline-none focus:border-[#a8c7fa]"
                       >
                         <option value="">No Group (Ad-hoc)</option>
                         {groups.map((g) => (
@@ -1241,16 +1297,20 @@ export function AddTransactionModal({
                   className={`grid grid-cols-1 ${paidByPersonId === "user" ? "sm:grid-cols-2" : ""} gap-3`}
                 >
                   <div>
-                    <label className="text-xs font-medium text-[#c4c6cf] block mb-1">
+                    <label
+                      htmlFor={`${idPrefix}-payer`}
+                      className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                    >
                       Who Paid?
                     </label>
                     <select
+                      id={`${idPrefix}-payer`}
                       value={paidByPersonId}
                       onChange={(e) => {
                         setPaidByPersonId(e.target.value);
                         setSplitInlineError(null);
                       }}
-                      className="w-full bg-[#111216] border border-[#23252c] rounded-xl px-3 py-2 text-xs text-[#e2e2e7] focus:outline-none"
+                      className="w-full min-h-[44px] bg-[#17181e] border border-[#252730] rounded-2xl px-3.5 text-xs text-[#e4e5ea] focus:outline-none focus:border-[#a8c7fa]"
                     >
                       <option value="user">Me (I swiped the bill)</option>
                       {people.map((p) => (
@@ -1263,17 +1323,17 @@ export function AddTransactionModal({
 
                   {paidByPersonId === "user" && (
                     <div>
-                      <label className="text-xs font-medium text-[#c4c6cf] block mb-1">
+                      <span className="text-xs font-medium text-[#c4c7d0] block mb-1.5">
                         Split Type
-                      </label>
-                      <div className="flex rounded-xl bg-[#111216] p-1 border border-[#1a1c22]">
+                      </span>
+                      <div className="flex rounded-2xl bg-[#17181e] p-1 border border-[#252730]">
                         <button
                           type="button"
                           onClick={() => handleSplitModeChange("equal")}
-                          className={`flex-1 py-1 text-xs font-medium rounded-lg transition-colors ${
+                          className={`flex-1 min-h-[36px] text-xs font-medium rounded-xl transition-colors ${
                             splitMode === "equal"
                               ? "bg-[#1a2536] text-[#d3e3fd]"
-                              : "text-[#90929d] hover:text-[#e2e2e7]"
+                              : "text-[#9b9ea9] hover:text-[#e4e5ea]"
                           }`}
                         >
                           Equal
@@ -1281,10 +1341,10 @@ export function AddTransactionModal({
                         <button
                           type="button"
                           onClick={() => handleSplitModeChange("exact")}
-                          className={`flex-1 py-1 text-xs font-medium rounded-lg transition-colors ${
+                          className={`flex-1 min-h-[36px] text-xs font-medium rounded-xl transition-colors ${
                             splitMode === "exact"
                               ? "bg-[#1a2536] text-[#d3e3fd]"
-                              : "text-[#90929d] hover:text-[#e2e2e7]"
+                              : "text-[#9b9ea9] hover:text-[#e4e5ea]"
                           }`}
                         >
                           Exact (₹)
@@ -1460,75 +1520,42 @@ export function AddTransactionModal({
             {/* Notes & Tags */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
+                <label
+                  htmlFor={`${idPrefix}-notes`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
                   Notes
                 </label>
                 <input
+                  id={`${idPrefix}-notes`}
                   type="text"
                   placeholder="Notes (optional)"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] placeholder-[#90929d] focus:outline-none min-h-[46px]"
+                  className="w-full min-h-[46px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
+                <label
+                  htmlFor={`${idPrefix}-tags`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
                   Tags
                 </label>
                 <input
+                  id={`${idPrefix}-tags`}
                   type="text"
                   placeholder="food, travel"
                   value={tagsStr}
                   onChange={(e) => setTagsStr(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] placeholder-[#90929d] focus:outline-none min-h-[46px]"
+                  className="w-full min-h-[46px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
                 />
-              </div>
-            </div>
-
-            {/* Modal Actions */}
-            <div className="pt-3.5 border-t border-[#23252c] flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setCalcExpr(amountStr || "0");
-                  setStep("calculator");
-                }}
-                className="px-4 py-2.5 rounded-full text-xs sm:text-sm font-medium text-[#c4c6cf] hover:bg-[#1a1c22] flex items-center gap-2 transition-colors min-h-[44px]"
-              >
-                <ArrowLeft className="h-4 w-4" />
-                <span>Back to Calculator</span>
-              </button>
-
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  disabled={isSubmitting}
-                  className="px-5 py-2.5 rounded-full text-xs sm:text-sm font-medium text-[#c4c6cf] hover:bg-[#1a1c22] transition-colors min-h-[44px]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="px-7 py-3 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] active:scale-95 text-[#003062] text-xs sm:text-sm font-semibold shadow-md transition-all flex items-center gap-2 min-h-[44px]"
-                >
-                  {isSubmitting ? (
-                    <span>Saving...</span>
-                  ) : (
-                    <>
-                      <CheckCircle className="h-4 w-4" />
-                      <span>Record Transaction</span>
-                    </>
-                  )}
-                </button>
               </div>
             </div>
           </form>
         )}
-      </div>
-    </div>
+    </BottomSheet>
   );
 }
 
@@ -1560,48 +1587,47 @@ function ParticipantRow({
     <div
       className={`p-3 rounded-2xl border flex items-center justify-between gap-3 min-h-[52px] transition-colors ${
         isSelected
-          ? "bg-[#16171c] border-[#262830] text-[#e2e2e7]"
-          : "bg-[#111216] border-transparent text-[#90929d]"
+          ? "bg-[#17181e] border-[#252730] text-[#e4e5ea]"
+          : "bg-[#121318] border-transparent text-[#9b9ea9]"
       }`}
     >
-      <div
-        className="flex items-center gap-3 cursor-pointer"
-        onClick={onToggle}
+      <label
+        htmlFor={inputId}
+        className="flex items-center gap-3 cursor-pointer flex-1 min-w-0 min-h-[40px]"
       >
         <input
           type="checkbox"
           id={inputId}
           checked={isSelected}
           onChange={onToggle}
-          className="rounded-lg border-[#23252c] text-[#a8c7fa] bg-[#111216] h-5 w-5 cursor-pointer"
+          className="rounded-lg border-[#252730] text-[#a8c7fa] bg-[#121318] h-5 w-5 cursor-pointer shrink-0"
         />
-        <span className="text-lg select-none">{avatar}</span>
-        <label
-          htmlFor={inputId}
-          className="text-sm font-medium select-none cursor-pointer"
-        >
+        <span className="text-lg select-none shrink-0">{avatar}</span>
+        <span className="text-sm font-medium select-none truncate">
           {name}
-        </label>
-      </div>
+        </span>
+      </label>
 
-      <div>
+      <div className="shrink-0">
         {isSelected ? (
           isSplitModeExact ? (
             <input
               type="number"
+              inputMode="decimal"
               step="0.01"
               placeholder="0.00"
+              aria-label={`${name} split amount`}
               value={customValue !== undefined ? customValue : (shareAmount || "")}
               onChange={(e) => onCustomAmountChange(e.target.value)}
-              className="w-28 bg-[#111216] border border-[#23252c] rounded-xl px-3 py-1.5 text-sm text-right text-[#e2e2e7] font-mono focus:outline-none focus:border-[#a8c7fa]"
+              className="w-28 min-h-[44px] bg-[#121318] border border-[#252730] rounded-xl px-3 text-sm text-right text-[#e4e5ea] font-mono focus:outline-none focus:border-[#a8c7fa]"
             />
           ) : (
-            <span className="text-sm font-bold text-[#ffb77c] font-mono">
+            <span className="text-sm font-bold text-[#ffb787] font-mono">
               {formatINR(shareAmount)}
             </span>
           )
         ) : (
-          <span className="text-xs text-[#90929d] font-mono">Excluded</span>
+          <span className="text-xs text-[#9b9ea9] font-mono">Excluded</span>
         )}
       </div>
     </div>

@@ -3,8 +3,14 @@ import {
   applyAccountBalanceDelta,
   revertAccountBalanceDelta,
   calculateAvailableToSpend,
+  calculateTransactionDeltas,
 } from "./accountingEngine";
-import type { Account, RecurringCommitment, Person } from "../types";
+import type {
+  Account,
+  RecurringCommitment,
+  Person,
+  Transaction,
+} from "../types";
 
 describe("Accounting Engine Core Math & Invariants (accountingEngine.ts)", () => {
   const bankAccount: Account = {
@@ -181,5 +187,111 @@ describe("Accounting Engine Core Math & Invariants (accountingEngine.ts)", () =>
     expect(breakdown.netMoneyOwned).toBe(11000);
     // Total Net Worth: Assets (10000 + 1000 + 50000 = 61000) + Lent (500) - CC (3000) = 58500
     expect(breakdown.totalNetWorth).toBe(58500);
+  });
+
+  it("handles lending money to a friend by deducting account and increasing receivable", () => {
+    const tx: Transaction = {
+      id: "tx_lent_1",
+      type: "lent",
+      title: "Lent to Rijosh",
+      date: "2026-12-06",
+      amount: 750,
+      accountId: "acc_hdfc_salary",
+      personalExpenseAmount: 0,
+      isShared: false,
+      paidByPersonId: "user",
+      splits: [{ personId: "person_rijosh", amount: 750, isSettled: false }],
+      createdAt: "",
+      updatedAt: "",
+    };
+
+    const deltas = calculateTransactionDeltas(tx);
+    expect(deltas.accountDeltas.get("acc_hdfc_salary")).toBe(-750);
+    expect(deltas.peopleDeltas.get("person_rijosh")).toBe(750);
+  });
+
+  it("uses whichever liquid account is marked isDefault as the primary account for Available to Spend", () => {
+    const accounts: Account[] = [
+      {
+        id: "acc_hdfc_salary",
+        name: "HDFC Bank",
+        type: "bank",
+        balance: 5000,
+        currency: "INR",
+        color: "#0284c7",
+        icon: "landmark",
+        isArchived: false,
+        isDefault: false,
+        createdAt: "",
+        updatedAt: "",
+      },
+      {
+        id: "acc_sbi_primary",
+        name: "SBI Main",
+        type: "bank",
+        balance: 20000,
+        currency: "INR",
+        color: "#0284c7",
+        icon: "landmark",
+        isArchived: false,
+        isDefault: true,
+        createdAt: "",
+        updatedAt: "",
+      },
+      {
+        id: "acc_cc_1",
+        name: "Credit Card",
+        type: "credit_card",
+        balance: 2000,
+        currency: "INR",
+        color: "#ef4444",
+        icon: "credit-card",
+        isArchived: false,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+
+    const recurring: RecurringCommitment[] = [
+      {
+        id: "rec_hdfc",
+        name: "HDFC SIP",
+        amount: 3000,
+        accountId: "acc_hdfc_salary",
+        categoryId: "cat_expenses",
+        type: "recurring_expense",
+        frequency: "monthly",
+        dayOfMonth: 5,
+        startDate: "2024-01-01",
+        isActive: true,
+        isReservedCommitment: true,
+        paidInstallments: 0,
+        createdAt: "",
+        updatedAt: "",
+      },
+      {
+        id: "rec_sbi",
+        name: "SBI Rent",
+        amount: 6000,
+        accountId: "acc_sbi_primary",
+        categoryId: "cat_expenses",
+        type: "recurring_expense",
+        frequency: "monthly",
+        dayOfMonth: 5,
+        startDate: "2024-01-01",
+        isActive: true,
+        isReservedCommitment: true,
+        paidInstallments: 0,
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+
+    const breakdown = calculateAvailableToSpend(accounts, recurring, []);
+    expect(breakdown.primaryBankName).toBe("SBI Main");
+    expect(breakdown.hdfcBalance).toBe(20000);
+    expect(breakdown.hdfcReservedCommitments).toBe(6000);
+    // Primary (20,000) - CC (2,000) - SBI Reserved (6,000) = 12,000
+    expect(breakdown.availableToSpend).toBe(12000);
   });
 });

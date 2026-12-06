@@ -9,12 +9,14 @@ import {
   Wallet,
   CreditCard,
   Banknote,
-  X,
   Layers,
   ArrowDownLeft,
 } from "lucide-react";
 import type { Account, Category, Transaction } from "@/types";
 import { formatINR } from "@/utils/formatters";
+import { BottomSheet } from "@/components/ui/BottomSheet";
+import { SurfaceCard } from "@/components/ui/SurfaceCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 
 interface SavingsGoalCardProps {
   accounts?: Account[];
@@ -218,59 +220,58 @@ export function SavingsGoalCard({
   };
 
   return (
-    <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 space-y-4">
+    <SurfaceCard className="p-4 sm:p-5 space-y-4">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-2xl bg-[#15241b] text-[#a8dab5] flex items-center justify-center shrink-0 border border-[#22382a]">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-10 w-10 rounded-2xl bg-[#14251b] text-[#a8dab5] flex items-center justify-center shrink-0">
             <PiggyBank className="h-5 w-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-                Savings &amp; Emergency Buffer
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm sm:text-base font-semibold text-[#e4e5ea] m-0">
+                Savings &amp; Buffer
               </h3>
-              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#15241b] text-[#a8dab5] border border-[#22382a]">
-                {progressPct}% of Goal
-              </span>
+              <StatusBadge tone="success">{progressPct}% of goal</StatusBadge>
             </div>
-            <p className="text-xs text-[#90929d] mt-0.5">
+            <p className="text-xs text-[#9b9ea9] mt-0.5 truncate">
               {isCategoryMode
-                ? `Tracked via transactions in ${targetCategory?.name || "Investments & Savings"}`
+                ? `Tracked via ${targetCategory?.name || "Investments & Savings"}`
                 : activeSelectedAccounts.length > 0
-                  ? `Accumulated in ${activeSelectedAccounts.map((a) => a.name).join(" & ")}`
+                  ? `In ${activeSelectedAccounts.map((a) => a.name).join(" & ")}`
                   : "Accumulated in Canara Bank & RD investments"}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Customize Mode & Accounts Button */}
           <button
             type="button"
             onClick={() => setIsCustomizeOpen(true)}
-            className="px-2.5 py-1.5 rounded-full bg-[#1a1c22] hover:bg-[#202228] text-xs font-medium text-[#c4c6cf] border border-[#262830] flex items-center gap-1.5 transition-colors"
+            className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-xs font-medium text-[#c4c7d0] flex items-center gap-1.5 transition-colors active:scale-95"
             title="Customize Tracking Source"
           >
-            <SlidersHorizontal className="h-3.5 w-3.5 text-[#a8dab5]" />
+            <SlidersHorizontal className="h-4 w-4 text-[#a8dab5]" />
             <span>Customize</span>
           </button>
 
-          {/* Quick Target Editor */}
           {isEditingTarget ? (
             <div className="flex items-center gap-1.5">
               <input
                 type="number"
+                inputMode="decimal"
                 value={targetInput}
                 onChange={(e) => setTargetInput(e.target.value)}
                 placeholder="Target"
-                className="w-24 bg-[#111216] border border-[#a8c7fa] rounded-full px-3 py-1 text-xs text-[#e2e2e7] focus:outline-none font-mono"
+                aria-label="Savings target goal"
+                className="w-28 min-h-[44px] bg-[#121318] border border-[#a8c7fa] rounded-full px-3.5 text-xs text-[#e4e5ea] focus:outline-none font-mono"
               />
               <button
                 type="button"
                 onClick={handleSaveTarget}
-                className="h-7 w-7 rounded-full bg-[#a8c7fa] text-[#0d2238] flex items-center justify-center hover:bg-[#b8d4ff] transition-colors"
+                className="h-11 w-11 rounded-full bg-[#a8c7fa] text-[#062e6f] flex items-center justify-center hover:bg-[#b8d4ff] transition-colors shrink-0"
                 title="Save target"
+                aria-label="Save savings target"
               >
                 <Check className="h-4 w-4" />
               </button>
@@ -282,10 +283,10 @@ export function SavingsGoalCard({
                 setTargetInput(String(savingsTarget));
                 setIsEditingTarget(true);
               }}
-              className="px-3 py-1.5 rounded-full bg-[#1a1c22] hover:bg-[#202228] text-xs font-medium text-[#c4c6cf] border border-[#262830] flex items-center gap-1.5 transition-colors"
+              className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-xs font-medium text-[#c4c7d0] flex items-center gap-1.5 transition-colors active:scale-95"
             >
-              <Target className="h-3.5 w-3.5 text-[#a8dab5]" />
-              <span>Target: {formatINR(savingsTarget)}</span>
+              <Target className="h-4 w-4 text-[#a8dab5]" />
+              <span className="font-mono">Target: {formatINR(savingsTarget)}</span>
             </button>
           )}
 
@@ -293,10 +294,10 @@ export function SavingsGoalCard({
             <button
               type="button"
               onClick={onQuickTransferToSavings}
-              className="px-3 py-1.5 rounded-full bg-[#15241b] hover:bg-[#1c2e22] text-xs font-medium text-[#a8dab5] border border-[#22382a] flex items-center gap-1.5 transition-colors"
+              className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#14251b] hover:bg-[#1c3224] text-xs font-semibold text-[#a8dab5] border border-[#233d2d] flex items-center gap-1.5 transition-colors active:scale-95"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add to Savings</span>
+              <Plus className="h-4 w-4" />
+              <span>Add Savings</span>
             </button>
           )}
         </div>
@@ -305,22 +306,29 @@ export function SavingsGoalCard({
       {/* Big Savings Metric & Progress Bar */}
       <div className="space-y-2">
         <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl sm:text-3xl font-semibold font-mono text-[#e2e2e7]">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="text-2xl sm:text-3xl font-semibold font-mono text-[#e4e5ea]">
               {formatINR(effectiveSavingsBalance)}
             </span>
-            <span className="text-xs text-[#90929d]">
-              saved of {formatINR(savingsTarget)} goal
+            <span className="text-xs text-[#9b9ea9]">
+              of {formatINR(savingsTarget)} goal
             </span>
           </div>
 
-          <span className="text-xs text-[#a8dab5] font-medium">
+          <span className="text-xs text-[#a8dab5] font-medium font-mono">
             {formatINR(Math.max(0, savingsTarget - effectiveSavingsBalance))}{" "}
             remaining
           </span>
         </div>
 
-        <div className="w-full bg-[#111216] h-2 rounded-full overflow-hidden border border-[#1e2026]">
+        <div
+          className="w-full bg-[#121318] h-2.5 rounded-full overflow-hidden"
+          role="progressbar"
+          aria-valuenow={progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label="Savings goal progress"
+        >
           <div
             className="bg-[#a8dab5] h-full rounded-full transition-all duration-300"
             style={{ width: `${progressPct}%` }}
@@ -331,36 +339,36 @@ export function SavingsGoalCard({
       {/* Dynamic Breakdown Chips */}
       {isCategoryMode ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs">
-          <div className="p-3 rounded-2xl bg-[#111216] border border-[#1e2026] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ArrowDownLeft className="h-4 w-4 text-[#a8dab5]" />
-              <div>
-                <div className="text-[#e2e2e7] font-medium">
+          <div className="p-3.5 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ArrowDownLeft className="h-4 w-4 text-[#a8dab5] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[#e4e5ea] font-medium truncate">
                   This Month Deposits
                 </div>
-                <div className="text-[10px] text-[#90929d]">
-                  Saved in {targetCategory?.name || "Category"}
+                <div className="text-[11px] text-[#9b9ea9] truncate">
+                  {targetCategory?.name || "Category"}
                 </div>
               </div>
             </div>
-            <span className="font-mono text-sm font-semibold text-[#a8dab5]">
+            <span className="font-mono text-sm font-semibold text-[#a8dab5] shrink-0">
               +{formatINR(currentMonthCategorySavings)}
             </span>
           </div>
 
-          <div className="p-3 rounded-2xl bg-[#111216] border border-[#1e2026] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Layers className="h-4 w-4 text-[#d0bcff]" />
-              <div>
-                <div className="text-[#e2e2e7] font-medium">
+          <div className="p-3.5 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Layers className="h-4 w-4 text-[#d0bcff] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[#e4e5ea] font-medium truncate">
                   All-Time Cumulative
                 </div>
-                <div className="text-[10px] text-[#90929d]">
-                  {categoryTxs.length} savings transaction(s) logged
+                <div className="text-[11px] text-[#9b9ea9] truncate">
+                  {categoryTxs.length} savings record(s)
                 </div>
               </div>
             </div>
-            <span className="font-mono text-sm font-semibold text-[#e2e2e7]">
+            <span className="font-mono text-sm font-semibold text-[#e4e5ea] shrink-0">
               {formatINR(categorySavingsTotal)}
             </span>
           </div>
@@ -370,18 +378,20 @@ export function SavingsGoalCard({
           {activeSelectedAccounts.map((acc) => (
             <div
               key={acc.id}
-              className="p-3 rounded-2xl bg-[#111216] border border-[#1e2026] flex items-center justify-between"
+              className="p-3.5 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 min-w-0"
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
                 {getAccountIcon(acc.type)}
-                <div>
-                  <div className="text-[#e2e2e7] font-medium">{acc.name}</div>
-                  <div className="text-[10px] text-[#90929d]">
+                <div className="min-w-0">
+                  <div className="text-[#e4e5ea] font-medium truncate">
+                    {acc.name}
+                  </div>
+                  <div className="text-[11px] text-[#9b9ea9] truncate">
                     {acc.institution || acc.type.replace("_", " ")}
                   </div>
                 </div>
               </div>
-              <span className="font-mono text-sm font-semibold text-[#e2e2e7]">
+              <span className="font-mono text-sm font-semibold text-[#e4e5ea] shrink-0">
                 {formatINR(acc.balance)}
               </span>
             </div>
@@ -389,196 +399,191 @@ export function SavingsGoalCard({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-xs">
-          <div className="p-3 rounded-2xl bg-[#111216] border border-[#1e2026] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Landmark className="h-4 w-4 text-[#9fd5cb]" />
-              <div>
-                <div className="text-[#e2e2e7] font-medium">CANARA Bank</div>
-                <div className="text-[10px] text-[#90929d]">
+          <div className="p-3.5 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Landmark className="h-4 w-4 text-[#9fd5cb] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[#e4e5ea] font-medium truncate">
+                  CANARA Bank
+                </div>
+                <div className="text-[11px] text-[#9b9ea9] truncate">
                   Savings &amp; Emergency Buffer
                 </div>
               </div>
             </div>
-            <span className="font-mono text-sm font-semibold text-[#e2e2e7]">
+            <span className="font-mono text-sm font-semibold text-[#e4e5ea] shrink-0">
               {formatINR(canaraBalance)}
             </span>
           </div>
 
-          <div className="p-3 rounded-2xl bg-[#111216] border border-[#1e2026] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <PiggyBank className="h-4 w-4 text-[#d0bcff]" />
-              <div>
-                <div className="text-[#e2e2e7] font-medium">ICCSL RD</div>
-                <div className="text-[10px] text-[#90929d]">
+          <div className="p-3.5 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <PiggyBank className="h-4 w-4 text-[#d0bcff] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[#e4e5ea] font-medium truncate">
+                  ICCSL RD
+                </div>
+                <div className="text-[11px] text-[#9b9ea9] truncate">
                   Recurring Deposit Investment
                 </div>
               </div>
             </div>
-            <span className="font-mono text-sm font-semibold text-[#e2e2e7]">
+            <span className="font-mono text-sm font-semibold text-[#e4e5ea] shrink-0">
               {formatINR(totalInvestments)}
             </span>
           </div>
         </div>
       )}
 
-      {/* Customization Modal Sheet */}
-      {isCustomizeOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-[#16171c] border border-[#23252c] rounded-t-[28px] sm:rounded-[28px] w-full max-w-lg p-5 space-y-4 shadow-2xl animate-in slide-in-from-bottom-4 duration-150">
-            <div className="flex items-center justify-between border-b border-[#23252c] pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-[#15241b] text-[#a8dab5] border border-[#22382a]">
-                  <SlidersHorizontal className="h-4 w-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-                    Customize Savings Tracker
-                  </h3>
-                  <p className="text-[11px] text-[#90929d]">
-                    Choose how your savings and emergency goal are measured
-                  </p>
-                </div>
-              </div>
-
+      {/* Customization Bottom Sheet */}
+      <BottomSheet
+        isOpen={isCustomizeOpen}
+        onClose={() => setIsCustomizeOpen(false)}
+        title="Customize Savings Tracker"
+        subtitle="Choose how your savings goal is measured"
+        maxWidthClass="max-w-lg"
+        icon={<SlidersHorizontal className="h-5 w-5 text-[#a8dab5]" />}
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setIsCustomizeOpen(false)}
+              className="min-h-[44px] px-4 py-2 rounded-full text-xs font-medium text-[#c4c7d0] hover:bg-[#1e2028]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleSaveTarget();
+                setIsCustomizeOpen(false);
+              }}
+              className="min-h-[44px] px-5 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] font-semibold text-xs transition-colors"
+            >
+              Save Preferences
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <span className="text-xs font-semibold text-[#c4c7d0] block">
+              Tracking Method
+            </span>
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setIsCustomizeOpen(false)}
-                className="p-1 rounded-full text-[#90929d] hover:text-[#e2e2e7]"
+                onClick={() => handleModeChange("accounts")}
+                className={`min-h-[48px] p-3 rounded-2xl text-left border transition-all ${
+                  !isCategoryMode
+                    ? "bg-[#1a2536] border-[#a8c7fa] text-[#d3e3fd]"
+                    : "bg-[#121318] border-[#252730] text-[#9b9ea9] hover:text-[#e4e5ea]"
+                }`}
               >
-                <X className="h-5 w-5" />
+                <div className="font-semibold text-xs">Account Balances</div>
+                <div className="text-[11px] mt-0.5 opacity-85">
+                  Sum selected savings accounts
+                </div>
               </button>
-            </div>
 
-            {/* Tracking Mode Switcher */}
-            <div className="space-y-2">
-              <label className="text-xs font-semibold text-[#c4c6cf] block">
-                Tracking Method
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleModeChange("accounts")}
-                  className={`p-3 rounded-2xl text-left border transition-all ${
-                    !isCategoryMode
-                      ? "bg-[#1a2536] border-[#a8c7fa] text-[#d3e3fd]"
-                      : "bg-[#111216] border-[#23252c] text-[#90929d] hover:text-[#e2e2e7]"
-                  }`}
-                >
-                  <div className="font-semibold text-xs">Account Balances</div>
-                  <div className="text-[10px] mt-0.5 opacity-80">
-                    Tracks balance of selected savings accounts
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleModeChange("transactions")}
-                  className={`p-3 rounded-2xl text-left border transition-all ${
-                    isCategoryMode
-                      ? "bg-[#15241b] border-[#a8dab5] text-[#a8dab5]"
-                      : "bg-[#111216] border-[#23252c] text-[#90929d] hover:text-[#e2e2e7]"
-                  }`}
-                >
-                  <div className="font-semibold text-xs">Category Deposits</div>
-                  <div className="text-[10px] mt-0.5 opacity-80">
-                    Tracks transactions in Savings category
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            {/* Sub-options based on mode */}
-            {isCategoryMode ? (
-              <div className="space-y-2 bg-[#111216] border border-[#23252c] rounded-2xl p-3.5">
-                <label className="text-xs font-medium text-[#c4c6cf] block">
-                  Select Savings &amp; Investment Category
-                </label>
-                <select
-                  value={selectedCategoryId}
-                  onChange={(e) => handleCategoryChange(e.target.value)}
-                  className="w-full bg-[#16171c] border border-[#23252c] focus:border-[#a8c7fa] rounded-xl px-3 py-2 text-xs text-[#e2e2e7] focus:outline-none"
-                >
-                  {categories
-                    .filter((c) => c.type === "expense" || c.type === "both")
-                    .map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.name}
-                      </option>
-                    ))}
-                </select>
-                <p className="text-[11px] text-[#90929d] pt-1">
-                  Every transaction recorded under this category will
-                  automatically increase your savings progress.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2 bg-[#111216] border border-[#23252c] rounded-2xl p-3.5">
-                <label className="text-xs font-medium text-[#c4c6cf] block">
-                  Select Accounts to Count Toward Savings
-                </label>
-                <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-                  {accounts.map((acc) => {
-                    const isChecked = selectedAccountIds.includes(acc.id);
-                    return (
-                      <label
-                        key={acc.id}
-                        className="flex items-center justify-between p-2 rounded-xl bg-[#16171c] hover:bg-[#1a1c22] cursor-pointer text-xs"
-                      >
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => handleToggleAccount(acc.id)}
-                            className="rounded border-[#23252c] text-[#a8c7fa] bg-[#111216]"
-                          />
-                          <span className="font-medium text-[#e2e2e7]">
-                            {acc.name}
-                          </span>
-                          <span className="text-[10px] text-[#90929d]">
-                            ({acc.type})
-                          </span>
-                        </div>
-                        <span className="font-mono text-[#a8dab5]">
-                          {formatINR(acc.balance)}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Target Goal Input */}
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-[#c4c6cf] block">
-                Savings Target Goal (₹)
-              </label>
-              <input
-                type="number"
-                min="0"
-                step="1000"
-                value={targetInput}
-                onChange={(e) => setTargetInput(e.target.value)}
-                placeholder="Target amount"
-                className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm font-mono text-[#e2e2e7] focus:outline-none min-h-[46px]"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => {
-                  handleSaveTarget();
-                  setIsCustomizeOpen(false);
-                }}
-                className="px-5 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#003062] font-semibold text-xs transition-colors"
+                onClick={() => handleModeChange("transactions")}
+                className={`min-h-[48px] p-3 rounded-2xl text-left border transition-all ${
+                  isCategoryMode
+                    ? "bg-[#14251b] border-[#a8dab5] text-[#a8dab5]"
+                    : "bg-[#121318] border-[#252730] text-[#9b9ea9] hover:text-[#e4e5ea]"
+                }`}
               >
-                Save Preferences
+                <div className="font-semibold text-xs">Category Deposits</div>
+                <div className="text-[11px] mt-0.5 opacity-85">
+                  Track deposits in category
+                </div>
               </button>
             </div>
           </div>
+
+          {isCategoryMode ? (
+            <div className="space-y-2 bg-[#121318] rounded-2xl p-3.5">
+              <label
+                htmlFor="savings-cat-select"
+                className="text-xs font-medium text-[#c4c7d0] block"
+              >
+                Savings &amp; Investment Category
+              </label>
+              <select
+                id="savings-cat-select"
+                value={selectedCategoryId}
+                onChange={(e) => handleCategoryChange(e.target.value)}
+                className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-3.5 text-sm text-[#e4e5ea] focus:outline-none"
+              >
+                {categories
+                  .filter((c) => c.type === "expense" || c.type === "both")
+                  .map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+              </select>
+              <p className="text-[11px] text-[#9b9ea9]">
+                Every transaction logged in this category adds toward your goal.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2 bg-[#121318] rounded-2xl p-3.5">
+              <span className="text-xs font-medium text-[#c4c7d0] block">
+                Accounts to Count Toward Savings
+              </span>
+              <div className="max-h-44 overflow-y-auto space-y-1.5">
+                {accounts.map((acc) => {
+                  const isChecked = selectedAccountIds.includes(acc.id);
+                  return (
+                    <label
+                      key={acc.id}
+                      className="flex items-center justify-between min-h-[44px] px-3 py-2 rounded-xl bg-[#17181e] hover:bg-[#1e2028] cursor-pointer text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => handleToggleAccount(acc.id)}
+                          className="h-4 w-4 rounded border-[#252730] text-[#a8c7fa] bg-[#121318]"
+                        />
+                        <span className="font-medium text-[#e4e5ea] truncate">
+                          {acc.name}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[#a8dab5] shrink-0">
+                        {formatINR(acc.balance)}
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="savings-target-input"
+              className="text-xs font-medium text-[#c4c7d0] block"
+            >
+              Savings Target Goal (₹)
+            </label>
+            <input
+              id="savings-target-input"
+              type="number"
+              inputMode="decimal"
+              min="0"
+              step="1000"
+              value={targetInput}
+              onChange={(e) => setTargetInput(e.target.value)}
+              placeholder="Target amount"
+              className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm font-mono text-[#e4e5ea] focus:outline-none"
+            />
+          </div>
         </div>
-      )}
-    </div>
+      </BottomSheet>
+    </SurfaceCard>
   );
 }

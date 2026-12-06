@@ -26,25 +26,28 @@ export function calculateAvailableToSpend(
   transactions?: Transaction[],
 ): AvailableToSpendBreakdown {
   // 1. Identify key individual accounts
+  // Prioritize the user-selected primary default liquid account first,
+  // falling back to HDFC / first bank if none is marked isDefault.
+  const defaultBank = accounts.find(
+    (acc) =>
+      !acc.isArchived &&
+      acc.isDefault &&
+      acc.type !== "credit_card" &&
+      acc.type !== "investment",
+  );
   const hdfcAcc = accounts.find(
     (acc) =>
       !acc.isArchived &&
       acc.type === "bank" &&
       acc.name.toLowerCase().includes("hdfc"),
   );
-  const defaultBank = accounts.find(
-    (acc) =>
-      !acc.isArchived &&
-      acc.isDefault &&
-      (acc.type === "bank" || acc.type === "wallet"),
-  );
   const firstBank = accounts.find(
     (acc) => !acc.isArchived && acc.type === "bank",
   );
 
   const primaryBankAcc =
-    hdfcAcc ||
     defaultBank ||
+    hdfcAcc ||
     firstBank ||
     accounts.find((a) => !a.isArchived && a.type !== "credit_card") ||
     accounts[0];
@@ -76,10 +79,16 @@ export function calculateAvailableToSpend(
   const cashBalance = cashAcc ? roundMoney(cashAcc.balance || 0) : 0;
 
   // 2. Net Money Owned: Daily operational liquid buffer
-  // If HDFC salary exists, operational liquidity is Primary Bank + Wallets + Cash.
-  // Otherwise, sums all active liquid asset accounts.
-  const netMoneyOwned = hdfcAcc
-    ? addMoney(hdfcBalance, addMoney(amazonWalletBalance, cashBalance))
+  // Uses the primary account balance + wallets + cash (without double-counting
+  // if the primary account itself is a wallet or cash account).
+  const extraWallet =
+    amazonWallet && amazonWallet.id !== primaryBankAcc?.id
+      ? amazonWalletBalance
+      : 0;
+  const extraCash =
+    cashAcc && cashAcc.id !== primaryBankAcc?.id ? cashBalance : 0;
+  const netMoneyOwned = primaryBankAcc
+    ? addMoney(hdfcBalance, addMoney(extraWallet, extraCash))
     : roundMoney(
         accounts
           .filter(
@@ -162,8 +171,7 @@ export function calculateAvailableToSpend(
         (comm) =>
           isDueInCurrentMonth(comm) &&
           (comm.accountId === primaryBankAcc?.id ||
-            (!comm.accountId && !primaryBankAcc?.id?.includes("credit")) ||
-            (hdfcAcc && comm.accountId?.includes("hdfc"))),
+            (!comm.accountId && primaryBankAcc?.type !== "credit_card")),
       )
       .reduce((sum, comm) => addMoney(sum, comm.amount || 0), 0),
   );
@@ -353,6 +361,15 @@ export function calculateTransactionDeltas(tx: Transaction): BalanceDeltas {
       adjustAccount(tx.accountId, -amount);
       const payeeId = tx.splits?.[0]?.personId || tx.paidByPersonId;
       adjustPerson(payeeId, amount);
+      break;
+    }
+
+    case "lent": {
+      // User lent money to friend: Liquid balance decreases (-amount), friend's receivable increases (+amount)
+      // ZERO PERSONAL EXPENSE RECORDED
+      adjustAccount(tx.accountId, -amount);
+      const borrowerId = tx.splits?.[0]?.personId || tx.paidByPersonId;
+      adjustPerson(borrowerId, amount);
       break;
     }
 

@@ -5,12 +5,8 @@ import {
   Repeat,
   ShieldCheck,
   RefreshCw,
-  Plus,
   ChevronRight,
   Landmark,
-  UserPlus,
-  FolderPlus,
-  HardDriveDownload,
   Info,
   FileSpreadsheet,
   PiggyBank,
@@ -42,6 +38,8 @@ import {
   isNotificationSupported,
   type NotificationPermissionState,
 } from "@/utils/notifications";
+import { SurfaceCard } from "@/components/ui/SurfaceCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 
 interface SettingsViewProps {
   userName?: string;
@@ -55,7 +53,7 @@ interface SettingsViewProps {
   overallMonthlyBudget: number;
   onUpdateOverallBudget: (amount: number) => void;
   onUpdateCategoryBudget: (categoryId: string, monthlyBudget: number) => void;
-  installPrompt?: any;
+  installPrompt?: unknown;
   isAppInstalled?: boolean;
   onInstallApp?: () => void;
   onOpenAccounts: () => void;
@@ -90,13 +88,11 @@ export function SettingsView({
   onOpenCashewImport,
   onResetData,
 }: SettingsViewProps) {
-  // Local state for editing overall monthly budget
   const [editingOverallBudget, setEditingOverallBudget] = useState(
     overallMonthlyBudget.toString(),
   );
   const [overallSaved, setOverallSaved] = useState(false);
 
-  // Local state for per-category budgets
   const [categoryBudgetInputs, setCategoryBudgetInputs] = useState<
     Record<string, string>
   >(() => {
@@ -129,7 +125,6 @@ export function SettingsView({
     setTimeout(() => setSavedCategoryId(null), 2000);
   };
 
-  // Push Notification Reminder state
   const [reminderSettings, setReminderSettings] = useState(() =>
     getReminderSettings(),
   );
@@ -162,7 +157,7 @@ export function SettingsView({
         setReminderSettings(updated);
         setTestNotificationStatus({
           type: "success",
-          message: `Daily reminder enabled for ${updated.time}!`,
+          message: `Daily reminder enabled for ${updated.time}.`,
         });
         setTimeout(
           () => setTestNotificationStatus({ type: null, message: "" }),
@@ -203,8 +198,7 @@ export function SettingsView({
       message: "Sending test notification...",
     });
     const res = await sendTestNotification();
-    const currentPerm = getNotificationPermission();
-    setPermissionState(currentPerm);
+    setPermissionState(getNotificationPermission());
 
     if (res.success) {
       setTestNotificationStatus({
@@ -224,7 +218,6 @@ export function SettingsView({
     }, 6000);
   };
 
-  // Calculate sum of category budgets
   const sumOfCategoryBudgets = categories
     .filter((c) => c.type === "expense")
     .reduce((sum, c) => {
@@ -237,166 +230,179 @@ export function SettingsView({
     }, 0);
 
   return (
-    <div className="space-y-4 max-w-4xl mx-auto pb-6">
-      {/* 1. Profile & Name Card */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="h-12 w-12 rounded-2xl bg-[#1a2536] text-[#d3e3fd] flex items-center justify-center font-bold text-lg border border-[#2e405b]">
-            {userName ? userName.charAt(0).toUpperCase() : "B"}
-          </div>
-          <div>
-            <div className="text-sm font-semibold text-[#e2e2e7]">
-              Hi, {userName || "Bony"}
-            </div>
-            <div className="text-xs text-[#90929d] mt-0.5">
-              Personal Profile • Customized App Greeting
-            </div>
-          </div>
+    <div className="space-y-4 sm:space-y-5 max-w-4xl mx-auto pb-4">
+      {/* 1. Personalization & Android PWA App */}
+      <SurfaceCard className="overflow-hidden divide-y divide-[#252730]">
+        <div className="px-4 sm:px-5 pt-4 pb-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[#a8c7fa]">
+            Personalisation &amp; App
+          </span>
         </div>
 
-        {onEditName && (
-          <button
-            type="button"
-            onClick={onEditName}
-            className="px-3.5 py-1.5 rounded-full bg-[#1a1c22] hover:bg-[#202228] text-xs font-medium text-[#e2e2e7] border border-[#262830] transition-colors"
-          >
-            Change Name
-          </button>
-        )}
-      </div>
+        {/* Profile Row */}
+        <div className="p-4 sm:px-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="h-11 w-11 rounded-2xl bg-[#1a2536] text-[#d3e3fd] flex items-center justify-center font-bold text-base shrink-0">
+              {userName ? userName.charAt(0).toUpperCase() : "B"}
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[#e4e5ea] truncate">
+                {userName || "Bony"}
+              </div>
+              <div className="text-xs text-[#9b9ea9] truncate">
+                Personal greeting name
+              </div>
+            </div>
+          </div>
 
-      {/* 2. Android PWA Test Version Installer Card */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-2xl bg-[#1a2536] text-[#a8c7fa] flex items-center justify-center shrink-0 border border-[#2e405b]">
+          {onEditName && (
+            <button
+              type="button"
+              onClick={onEditName}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-xs font-semibold text-[#e4e5ea] transition-colors shrink-0 active:scale-95"
+            >
+              Edit Name
+            </button>
+          )}
+        </div>
+
+        {/* PWA Install Row */}
+        <div className="p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="h-11 w-11 rounded-2xl bg-[#1a2536] text-[#a8c7fa] flex items-center justify-center shrink-0">
               <Smartphone className="h-5 w-5" />
             </div>
-            <div>
-              <div className="text-sm font-semibold text-[#e2e2e7]">
-                Android PWA App (v1.0 Test Version)
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[#e4e5ea]">
+                Android Standalone App
               </div>
-              <div className="text-xs text-[#90929d] mt-0.5">
-                Install as a standalone native-like Android app on your phone
+              <div className="text-xs text-[#9b9ea9] mt-0.5">
+                Offline-ready PWA installation
               </div>
             </div>
           </div>
 
           {isAppInstalled ? (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#15241b] text-[#a8dab5] text-xs font-medium border border-[#223a2b]">
-              <CheckCircle2 className="h-4 w-4" />
-              <span>Installed (Standalone)</span>
-            </div>
+            <StatusBadge
+              tone="success"
+              icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+            >
+              Installed
+            </StatusBadge>
           ) : installPrompt && onInstallApp ? (
             <button
               type="button"
               onClick={onInstallApp}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] text-xs font-semibold shadow-md active:scale-95 transition-all"
+              className="min-h-[44px] flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] text-xs font-semibold active:scale-95 transition-transform shrink-0"
             >
               <Download className="h-4 w-4" />
-              <span>Install Android App</span>
+              <span>Install App</span>
             </button>
           ) : (
-            <span className="text-[11px] text-[#90929d] bg-[#111216] px-2.5 py-1 rounded-full border border-[#1e2026]">
-              Add via Chrome Menu ⋮ &gt; Install App
+            <span className="text-xs text-[#9b9ea9] bg-[#121318] px-3 py-1.5 rounded-full self-start sm:self-auto">
+              Chrome Menu ⋮ › Install App
             </span>
           )}
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* 3. Daily Expense Reminder (Push Notifications) */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#23252c]">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-2xl bg-[#261f36] text-[#d0bcff] flex items-center justify-center shrink-0 border border-[#392c4b]">
+      {/* 2. Daily Expense Reminder */}
+      <SurfaceCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#252730]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-10 w-10 rounded-2xl bg-[#251d36] text-[#d0bcff] flex items-center justify-center shrink-0">
               <Bell className="h-5 w-5" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-                  Daily Expense Reminder
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-[#e4e5ea] m-0">
+                  Daily Reminder
                 </h3>
                 {reminderSettings.enabled && permissionState === "granted" ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#15241b] text-[#a8dab5] border border-[#223a2b]">
-                    Active at {reminderSettings.time}
-                  </span>
+                  <StatusBadge tone="success" className="text-[10px]">
+                    Active · {reminderSettings.time}
+                  </StatusBadge>
                 ) : permissionState === "denied" ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#2b1b1d] text-[#f2b8b5] border border-[#48282b]">
+                  <StatusBadge tone="danger" className="text-[10px]">
                     Blocked
-                  </span>
+                  </StatusBadge>
                 ) : (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#111216] text-[#90929d] border border-[#1e2026]">
+                  <StatusBadge tone="neutral" className="text-[10px]">
                     Off
-                  </span>
+                  </StatusBadge>
                 )}
               </div>
-              <p className="text-xs text-[#90929d] mt-0.5">
-                On-device daily notification reminding you to record
-                today&apos;s spending &amp; PG splits
+              <p className="text-xs text-[#9b9ea9] mt-0.5">
+                On-device evening alert to log daily spending
               </p>
             </div>
           </div>
 
-          {/* Toggle Switch */}
           <button
             type="button"
             role="switch"
-            aria-checked={reminderSettings.enabled}
-            onClick={handleToggleReminder}
-            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+            aria-checked={
               reminderSettings.enabled && permissionState === "granted"
-                ? "bg-[#a8c7fa]"
-                : "bg-[#23252c]"
-            }`}
+            }
+            aria-label="Toggle daily expense reminder"
+            onClick={handleToggleReminder}
+            className="min-h-[44px] min-w-[52px] flex items-center justify-center shrink-0"
           >
             <span
-              className={`pointer-events-none inline-block h-6 w-6 transform rounded-full shadow-lg ring-0 transition duration-200 ease-in-out ${
+              className={`relative inline-flex h-7 w-12 rounded-full transition-colors duration-200 p-0.5 ${
                 reminderSettings.enabled && permissionState === "granted"
-                  ? "translate-x-5 bg-[#062e6f]"
-                  : "translate-x-0 bg-[#90929d]"
+                  ? "bg-[#a8c7fa]"
+                  : "bg-[#262934]"
               }`}
-            />
+            >
+              <span
+                className={`inline-block h-6 w-6 transform rounded-full shadow transition-transform duration-200 ${
+                  reminderSettings.enabled && permissionState === "granted"
+                    ? "translate-x-5 bg-[#062e6f]"
+                    : "translate-x-0 bg-[#9b9ea9]"
+                }`}
+              />
+            </span>
           </button>
         </div>
 
-        {/* Time Selector & Controls */}
         <div className="space-y-3">
-          <div className="bg-[#111216] border border-[#1e2026] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="bg-[#121318] rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
                 <Clock className="h-4 w-4 text-[#a8c7fa]" />
-                <span className="text-xs font-semibold text-[#e2e2e7]">
+                <label
+                  htmlFor="reminder-time-input"
+                  className="text-xs font-semibold text-[#e4e5ea]"
+                >
                   Reminder Time
-                </span>
+                </label>
                 {timeSavedNotice && (
-                  <span className="text-[10px] text-[#a8dab5] font-medium flex items-center gap-1 animate-pulse">
-                    <Check className="h-3 w-3" /> Saved
+                  <span className="text-[11px] text-[#a8dab5] font-medium flex items-center gap-1">
+                    <Check className="h-3.5 w-3.5" /> Saved
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-[#90929d] mt-0.5">
-                Choose the best time each evening to log your expenses
+              <div className="text-xs text-[#9b9ea9] mt-0.5">
+                Best evening time to log today&apos;s entries
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <input
-                type="time"
-                value={reminderSettings.time}
-                onChange={(e) => handleTimeChange(e.target.value)}
-                className="bg-[#16171c] border border-[#23252c] focus:border-[#a8c7fa] rounded-full px-3 py-1.5 text-xs font-mono text-[#e2e2e7] focus:outline-none"
-              />
-            </div>
+            <input
+              id="reminder-time-input"
+              type="time"
+              value={reminderSettings.time}
+              onChange={(e) => handleTimeChange(e.target.value)}
+              className="min-h-[44px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-3.5 text-sm font-mono text-[#e4e5ea] focus:outline-none self-start sm:self-auto"
+            />
           </div>
 
-          {/* Quick Preset Buttons */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-[11px] text-[#90929d] mr-1">
-              Quick Presets:
-            </span>
+          {/* Quick Presets */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-[#9b9ea9] mr-1">Presets:</span>
             {[
               { label: "8:00 PM", value: "20:00" },
-              { label: "9:00 PM (Default)", value: "21:00" },
+              { label: "9:00 PM", value: "21:00" },
               { label: "10:00 PM", value: "22:00" },
               { label: "11:00 PM", value: "23:00" },
             ].map((preset) => {
@@ -406,10 +412,10 @@ export function SettingsView({
                   key={preset.value}
                   type="button"
                   onClick={() => handleTimeChange(preset.value)}
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-mono border transition-all ${
+                  className={`min-h-[44px] px-3.5 py-1.5 rounded-full text-xs font-mono border transition-colors ${
                     isSelected
-                      ? "bg-[#1a2536] text-[#a8c7fa] border-[#2e405b]"
-                      : "bg-[#111216] text-[#90929d] border-[#1e2026] hover:text-[#e2e2e7] hover:border-[#262830]"
+                      ? "bg-[#1a2536] text-[#a8c7fa] border-[#2b3f5e]"
+                      : "bg-[#121318] text-[#9b9ea9] border-[#252730] hover:text-[#e4e5ea]"
                   }`}
                 >
                   {preset.label}
@@ -418,135 +424,132 @@ export function SettingsView({
             })}
           </div>
 
-          {/* Notification Actions & Status Banner */}
-          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleSendTestNotification}
-                className="px-4 py-2 rounded-full bg-[#1a2536] hover:bg-[#223147] text-[#d3e3fd] text-xs font-semibold border border-[#2e405b] flex items-center gap-2 transition-all active:scale-95"
-              >
-                <BellRing className="h-4 w-4 text-[#a8c7fa]" />
-                <span>Send Test Notification</span>
-              </button>
-            </div>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={handleSendTestNotification}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-[#1a2536] hover:bg-[#223147] text-[#d3e3fd] text-xs font-semibold border border-[#2b3f5e] flex items-center justify-center gap-2 active:scale-95 transition-transform self-start"
+            >
+              <BellRing className="h-4 w-4 text-[#a8c7fa]" />
+              <span>Send Test Notification</span>
+            </button>
 
             {testNotificationStatus.type && (
-              <div
-                className={`text-xs px-3 py-1.5 rounded-full flex items-center gap-1.5 border ${
+              <StatusBadge
+                tone={
                   testNotificationStatus.type === "success"
-                    ? "bg-[#15241b] text-[#a8dab5] border-[#223a2b]"
+                    ? "success"
                     : testNotificationStatus.type === "error"
-                      ? "bg-[#2b1b1d] text-[#f2b8b5] border-[#48282b]"
-                      : "bg-[#1a1c22] text-[#d3e3fd] border-[#262830]"
-                }`}
+                      ? "danger"
+                      : "primary"
+                }
+                icon={
+                  testNotificationStatus.type === "success" ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  ) : testNotificationStatus.type === "error" ? (
+                    <AlertCircle className="h-3.5 w-3.5" />
+                  ) : undefined
+                }
+                className="whitespace-normal text-left py-1.5"
               >
-                {testNotificationStatus.type === "success" && (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                )}
-                {testNotificationStatus.type === "error" && (
-                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                )}
-                <span>{testNotificationStatus.message}</span>
-              </div>
+                {testNotificationStatus.message}
+              </StatusBadge>
             )}
           </div>
 
-          {/* Permission Blocked Warning */}
           {permissionState === "denied" && (
-            <div className="bg-[#2b1b1d] border border-[#48282b] rounded-2xl p-3 flex items-start gap-2.5 text-xs text-[#f2b8b5]">
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-[#f2b8b5]" />
+            <div className="bg-[#2d191b] border border-[#52272c] rounded-2xl p-3 flex items-start gap-2.5 text-xs text-[#f2b8b5]">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <div className="font-semibold">Notifications are blocked</div>
-                <div className="text-[11px] text-[#f2b8b5]/80">
-                  Your browser or phone is blocking notifications for FinTrack.
-                  To enable reminders: tap the lock or site settings icon in the
-                  Chrome URL bar (or open Android Settings &gt; Apps &gt;
-                  FinTrack &gt; Notifications) and set to <strong>Allow</strong>
-                  .
+                <div className="text-[11px] leading-relaxed">
+                  Enable notifications in your browser site settings or Android
+                  App Settings › Notifications to receive reminders.
                 </div>
               </div>
             </div>
           )}
 
-          {/* Privacy Note */}
-          <div className="text-[11px] text-[#90929d] flex items-center gap-1.5 pt-1">
+          <div className="text-[11px] text-[#9b9ea9] flex items-center gap-1.5">
             <ShieldCheck className="h-3.5 w-3.5 text-[#a8dab5] shrink-0" />
             <span>
-              100% On-Device: No external servers or telemetry are used.
-              Scheduled locally on your device.
+              100% On-Device: Scheduled locally with zero external servers.
             </span>
           </div>
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* 4. Monthly Budgets & Category Limits Configuration */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#23252c]">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-2xl bg-[#15241b] text-[#a8dab5] flex items-center justify-center shrink-0 border border-[#223a2b]">
+      {/* 3. Monthly Budgets & Category Limits */}
+      <SurfaceCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#252730]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-10 w-10 rounded-2xl bg-[#14251b] text-[#a8dab5] flex items-center justify-center shrink-0">
               <PiggyBank className="h-5 w-5" />
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-                Monthly Spending Budgets &amp; Limits
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-[#e4e5ea] m-0">
+                Budget Preferences
               </h3>
-              <p className="text-xs text-[#90929d] mt-0.5">
-                Configure your overall monthly spend ceiling and individual
-                category budgets
+              <p className="text-xs text-[#9b9ea9] mt-0.5">
+                Overall monthly target &amp; per-category ceilings
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-[#90929d]">Sum of categories:</span>
-            <span className="font-mono font-semibold text-[#e2e2e7]">
+          <div className="text-xs flex items-center gap-1.5 shrink-0">
+            <span className="text-[#9b9ea9]">Category sum:</span>
+            <span className="font-mono font-semibold text-[#e4e5ea]">
               {formatINR(sumOfCategoryBudgets)}
             </span>
           </div>
         </div>
 
-        {/* Overall Monthly Spend Target Input */}
+        {/* Overall Monthly Spend Target */}
         <form
           onSubmit={handleSaveOverallBudget}
-          className="bg-[#111216] border border-[#1e2026] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="bg-[#121318] rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
         >
           <div>
-            <div className="text-xs font-semibold text-[#e2e2e7]">
+            <label
+              htmlFor="overall-budget-input"
+              className="text-xs sm:text-sm font-semibold text-[#e4e5ea] block"
+            >
               Total Monthly Spending Ceiling
-            </div>
-            <div className="text-[11px] text-[#90929d] mt-0.5">
-              Maximum personal consumption target per calendar month
+            </label>
+            <div className="text-xs text-[#9b9ea9] mt-0.5">
+              Maximum personal consumption target per cycle
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono text-[#90929d]">
+              <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-mono text-[#9b9ea9]">
                 ₹
               </span>
               <input
+                id="overall-budget-input"
                 type="number"
+                inputMode="decimal"
                 min="0"
                 step="500"
                 value={editingOverallBudget}
                 onChange={(e) => setEditingOverallBudget(e.target.value)}
-                className="w-32 bg-[#16171c] border border-[#23252c] focus:border-[#a8c7fa] rounded-full pl-7 pr-3 py-1.5 text-xs font-mono text-[#e2e2e7] focus:outline-none"
+                className="w-32 min-h-[44px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl pl-7 pr-3 text-sm font-mono text-[#e4e5ea] focus:outline-none"
               />
             </div>
 
             <button
               type="submit"
-              className="px-3.5 py-1.5 rounded-full bg-[#1a2536] hover:bg-[#223147] text-[#d3e3fd] text-xs font-semibold border border-[#2e405b] flex items-center gap-1.5 transition-colors"
+              className="min-h-[44px] px-4 py-2 rounded-full bg-[#1a2536] hover:bg-[#223147] text-[#d3e3fd] text-xs font-semibold border border-[#2b3f5e] flex items-center gap-1.5 transition-colors active:scale-95"
             >
               {overallSaved ? (
                 <>
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[#a8dab5]" />
+                  <CheckCircle2 className="h-4 w-4 text-[#a8dab5]" />
                   <span>Saved</span>
                 </>
               ) : (
                 <>
-                  <Save className="h-3.5 w-3.5 text-[#a8c7fa]" />
+                  <Save className="h-4 w-4 text-[#a8c7fa]" />
                   <span>Save</span>
                 </>
               )}
@@ -554,9 +557,9 @@ export function SettingsView({
           </div>
         </form>
 
-        {/* Per-Category Budgets Grid */}
-        <div className="space-y-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#90929d]">
+        {/* Per-Category Ceilings */}
+        <div className="space-y-2.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9b9ea9]">
             Per-Category Ceilings (₹ / Month)
           </div>
 
@@ -572,25 +575,31 @@ export function SettingsView({
                 return (
                   <div
                     key={cat.id}
-                    className="bg-[#111216] border border-[#1e2026] rounded-2xl p-3 flex items-center justify-between gap-3"
+                    className="bg-[#121318] rounded-2xl p-3 flex items-center justify-between gap-2.5 min-w-0"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <label
+                      htmlFor={`cat-budget-${cat.id}`}
+                      className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer"
+                    >
                       <span
                         className="w-3 h-3 rounded-full shrink-0"
                         style={{ backgroundColor: cat.color }}
+                        aria-hidden="true"
                       />
-                      <span className="text-xs font-medium text-[#e2e2e7] truncate">
+                      <span className="text-xs sm:text-sm font-medium text-[#e4e5ea] truncate">
                         {cat.name}
                       </span>
-                    </div>
+                    </label>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <div className="relative">
-                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#90929d]">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono text-[#9b9ea9]">
                           ₹
                         </span>
                         <input
+                          id={`cat-budget-${cat.id}`}
                           type="number"
+                          inputMode="decimal"
                           min="0"
                           step="100"
                           value={currentVal}
@@ -598,24 +607,25 @@ export function SettingsView({
                             handleCategoryInputChange(cat.id, e.target.value)
                           }
                           onBlur={() => handleSaveCategoryBudget(cat.id)}
-                          className="w-24 bg-[#16171c] border border-[#23252c] focus:border-[#a8c7fa] rounded-full pl-6 pr-2.5 py-1 text-xs font-mono text-[#e2e2e7] focus:outline-none text-right"
+                          className="w-24 min-h-[44px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl pl-6 pr-2.5 text-xs sm:text-sm font-mono text-[#e4e5ea] focus:outline-none text-right"
                         />
                       </div>
 
                       <button
                         type="button"
                         onClick={() => handleSaveCategoryBudget(cat.id)}
-                        className={`p-1.5 rounded-full border transition-colors ${
+                        className={`h-11 w-11 rounded-full border flex items-center justify-center transition-colors shrink-0 ${
                           isSaved
-                            ? "bg-[#15241b] text-[#a8dab5] border-[#223a2b]"
-                            : "bg-[#1a1c22] text-[#90929d] hover:text-[#e2e2e7] border-[#262830]"
+                            ? "bg-[#14251b] text-[#a8dab5] border-[#233d2d]"
+                            : "bg-[#1e2028] text-[#c4c7d0] hover:text-[#e4e5ea] border-[#252730]"
                         }`}
-                        title="Save limit"
+                        title={`Save ${cat.name} budget`}
+                        aria-label={`Save ${cat.name} budget`}
                       >
                         {isSaved ? (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <CheckCircle2 className="h-4 w-4" />
                         ) : (
-                          <Save className="h-3.5 w-3.5" />
+                          <Save className="h-4 w-4" />
                         )}
                       </button>
                     </div>
@@ -624,305 +634,216 @@ export function SettingsView({
               })}
           </div>
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* 4. Group 1: Financial & Entity Management */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] overflow-hidden">
-        <div className="px-5 pt-4 pb-2 border-b border-[#23252c]">
+      {/* 4. Financial Entities & Taxonomy Management */}
+      <SurfaceCard className="overflow-hidden">
+        <div className="px-4 sm:px-5 pt-4 pb-2.5 border-b border-[#252730]">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[#a8c7fa]">
-            Entity &amp; Taxonomy Management
+            Accounts, Categories, People &amp; Recurring
           </span>
         </div>
 
-        <div className="divide-y divide-[#1c1d22]">
-          {/* Accounts & Cards */}
-          <div
+        <div className="divide-y divide-[#252730]">
+          <button
+            type="button"
             onClick={onOpenAccounts}
-            className="p-4 sm:p-5 flex items-center justify-between hover:bg-[#1a1c22]/60 transition-colors cursor-pointer group"
+            className="w-full p-4 sm:px-5 flex items-center justify-between gap-3 hover:bg-[#1e2028]/60 transition-colors text-left"
           >
-            <div className="flex items-center gap-3.5">
-              <div className="h-11 w-11 rounded-2xl bg-[#1a1c22] text-[#a8c7fa] flex items-center justify-center shrink-0 border border-[#262830]">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-11 w-11 rounded-2xl bg-[#1e2028] text-[#a8c7fa] flex items-center justify-center shrink-0">
                 <Landmark className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#e2e2e7] group-hover:text-[#a8c7fa] transition-colors">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#e4e5ea]">
                   Accounts &amp; Cards
                 </div>
-                <div className="text-xs text-[#90929d] mt-0.5">
-                  {accounts.length} accounts configured • Bank accounts, credit
-                  cards, wallets
+                <div className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                  {accounts.length} configured · Bank, credit cards &amp;
+                  wallets
                 </div>
               </div>
             </div>
+            <ChevronRight className="h-5 w-5 text-[#9b9ea9] shrink-0" />
+          </button>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenAccounts();
-                }}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#1a1c22] hover:bg-[#202228] text-[#d3e3fd] text-xs font-medium border border-[#262830] transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5 text-[#a8c7fa]" />
-                <span>Add Account</span>
-              </button>
-              <ChevronRight className="h-5 w-5 text-[#90929d] group-hover:text-[#e2e2e7] transition-colors" />
-            </div>
-          </div>
-
-          {/* People & Groups */}
-          <div
+          <button
+            type="button"
             onClick={onOpenPeople}
-            className="p-4 sm:p-5 flex items-center justify-between hover:bg-[#1a1c22]/60 transition-colors cursor-pointer group"
+            className="w-full p-4 sm:px-5 flex items-center justify-between gap-3 hover:bg-[#1e2028]/60 transition-colors text-left"
           >
-            <div className="flex items-center gap-3.5">
-              <div className="h-11 w-11 rounded-2xl bg-[#2a1f17] text-[#ffb787] flex items-center justify-center shrink-0 border border-[#422e1e]">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-11 w-11 rounded-2xl bg-[#2b1f16] text-[#ffb787] flex items-center justify-center shrink-0">
                 <Users className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#e2e2e7] group-hover:text-[#ffb787] transition-colors">
-                  Friends &amp; GPay Groups
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#e4e5ea]">
+                  Friends &amp; Groups
                 </div>
-                <div className="text-xs text-[#90929d] mt-0.5">
-                  {people.length} friends, {groups.length} groups (e.g. `514`,
-                  `PG`) • UPI handles
+                <div className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                  {people.length} friends · {groups.length} groups &amp; UPI
+                  handles
                 </div>
               </div>
             </div>
+            <ChevronRight className="h-5 w-5 text-[#9b9ea9] shrink-0" />
+          </button>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenPeople();
-                }}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#2a1f17] hover:bg-[#382a20] text-[#ffb787] text-xs font-medium border border-[#422e1e] transition-colors"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                <span>Add Friend</span>
-              </button>
-              <ChevronRight className="h-5 w-5 text-[#90929d] group-hover:text-[#e2e2e7] transition-colors" />
-            </div>
-          </div>
-
-          {/* Categories & Subcategories */}
-          <div
+          <button
+            type="button"
             onClick={onOpenCategories}
-            className="p-4 sm:p-5 flex items-center justify-between hover:bg-[#1a1c22]/60 transition-colors cursor-pointer group"
+            className="w-full p-4 sm:px-5 flex items-center justify-between gap-3 hover:bg-[#1e2028]/60 transition-colors text-left"
           >
-            <div className="flex items-center gap-3.5">
-              <div className="h-11 w-11 rounded-2xl bg-[#15241b] text-[#a8dab5] flex items-center justify-center shrink-0 border border-[#223a2b]">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-11 w-11 rounded-2xl bg-[#14251b] text-[#a8dab5] flex items-center justify-center shrink-0">
                 <Tags className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#e2e2e7] group-hover:text-[#a8dab5] transition-colors">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#e4e5ea]">
                   Categories &amp; Subcategories
                 </div>
-                <div className="text-xs text-[#90929d] mt-0.5">
-                  {categories.length} categories, {subcategories.length}{" "}
-                  subcategories (Tea, Snacks, Mess, etc.)
+                <div className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                  {categories.length} categories · {subcategories.length}{" "}
+                  subcategories
                 </div>
               </div>
             </div>
+            <ChevronRight className="h-5 w-5 text-[#9b9ea9] shrink-0" />
+          </button>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenCategories();
-                }}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#15241b] hover:bg-[#1f3627] text-[#a8dab5] text-xs font-medium border border-[#223a2b] transition-colors"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                <span>Add Category</span>
-              </button>
-              <ChevronRight className="h-5 w-5 text-[#90929d] group-hover:text-[#e2e2e7] transition-colors" />
-            </div>
-          </div>
-
-          {/* Recurring Commitments */}
-          <div
+          <button
+            type="button"
             onClick={onOpenRecurring}
-            className="p-4 sm:p-5 flex items-center justify-between hover:bg-[#1a1c22]/60 transition-colors cursor-pointer group"
+            className="w-full p-4 sm:px-5 flex items-center justify-between gap-3 hover:bg-[#1e2028]/60 transition-colors text-left"
           >
-            <div className="flex items-center gap-3.5">
-              <div className="h-11 w-11 rounded-2xl bg-[#231c2e] text-[#d0bcff] flex items-center justify-center shrink-0 border border-[#392c4b]">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-11 w-11 rounded-2xl bg-[#251d36] text-[#d0bcff] flex items-center justify-center shrink-0">
                 <Repeat className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#e2e2e7] group-hover:text-[#d0bcff] transition-colors">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#e4e5ea]">
                   Recurring Commitments &amp; EMIs
                 </div>
-                <div className="text-xs text-[#90929d] mt-0.5">
-                  {recurringCommitments.length} commitments • Phone EMIs, RDs,
-                  PG Rent
+                <div className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                  {recurringCommitments.length} commitments · EMIs, RDs, Rent
                 </div>
               </div>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenRecurring();
-                }}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#231c2e] hover:bg-[#322742] text-[#d0bcff] text-xs font-medium border border-[#392c4b] transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add Commitment</span>
-              </button>
-              <ChevronRight className="h-5 w-5 text-[#90929d] group-hover:text-[#e2e2e7] transition-colors" />
-            </div>
-          </div>
+            <ChevronRight className="h-5 w-5 text-[#9b9ea9] shrink-0" />
+          </button>
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* 5. Group 2: Backup, Data & Security */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] overflow-hidden">
-        <div className="px-5 pt-4 pb-2 border-b border-[#23252c]">
+      {/* 5. Backup, Import & Reset */}
+      <SurfaceCard className="overflow-hidden">
+        <div className="px-4 sm:px-5 pt-4 pb-2.5 border-b border-[#252730]">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[#a8c7fa]">
-            Security &amp; Local Storage
+            Backup, Import &amp; Reset
           </span>
         </div>
 
-        <div className="divide-y divide-[#1c1d22]">
-          {/* Encrypted Backup */}
-          <div
+        <div className="divide-y divide-[#252730]">
+          <button
+            type="button"
             onClick={onOpenBackup}
-            className="p-4 sm:p-5 flex items-center justify-between hover:bg-[#1a1c22]/60 transition-colors cursor-pointer group"
+            className="w-full p-4 sm:px-5 flex items-center justify-between gap-3 hover:bg-[#1e2028]/60 transition-colors text-left"
           >
-            <div className="flex items-center gap-3.5">
-              <div className="h-11 w-11 rounded-2xl bg-[#15241b] text-[#a8dab5] flex items-center justify-center shrink-0 border border-[#223a2b]">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-11 w-11 rounded-2xl bg-[#14251b] text-[#a8dab5] flex items-center justify-center shrink-0">
                 <ShieldCheck className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#e2e2e7] group-hover:text-[#a8dab5] transition-colors">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#e4e5ea]">
                   Encrypted Backup &amp; Restore
                 </div>
-                <div className="text-xs text-[#90929d] mt-0.5">
-                  Web Crypto API AES-GCM 256-bit password-protected JSON export
-                  &amp; import
+                <div className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                  AES-GCM 256-bit password-protected JSON export &amp; restore
                 </div>
               </div>
             </div>
+            <ChevronRight className="h-5 w-5 text-[#9b9ea9] shrink-0" />
+          </button>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenBackup();
-                }}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#15241b] hover:bg-[#1f3627] text-[#a8dab5] text-xs font-medium border border-[#223a2b] transition-colors"
-              >
-                <HardDriveDownload className="h-3.5 w-3.5" />
-                <span>Backup</span>
-              </button>
-              <ChevronRight className="h-5 w-5 text-[#90929d] group-hover:text-[#e2e2e7] transition-colors" />
-            </div>
-          </div>
-
-          {/* Import Cashew CSV */}
-          <div
+          <button
+            type="button"
             onClick={onOpenCashewImport || onOpenBackup}
-            className="p-4 sm:p-5 flex items-center justify-between hover:bg-[#1a1c22]/60 transition-colors cursor-pointer group"
+            className="w-full p-4 sm:px-5 flex items-center justify-between gap-3 hover:bg-[#1e2028]/60 transition-colors text-left"
           >
-            <div className="flex items-center gap-3.5">
-              <div className="h-11 w-11 rounded-2xl bg-[#15241b] text-[#a8dab5] flex items-center justify-center shrink-0 border border-[#223a2b]">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-11 w-11 rounded-2xl bg-[#14251b] text-[#a8dab5] flex items-center justify-center shrink-0">
                 <FileSpreadsheet className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#e2e2e7] group-hover:text-[#a8dab5] transition-colors">
-                  Import Cashew CSV Export
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#e4e5ea]">
+                  Import Cashew CSV
                 </div>
-                <div className="text-xs text-[#90929d] mt-0.5">
-                  Migrate transactions from cashew-*.csv, automatically fixing
-                  shared PG splits and friend repayments
+                <div className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                  Migrate Cashew exports with automatic split &amp; repayment
+                  mapping
                 </div>
               </div>
             </div>
+            <ChevronRight className="h-5 w-5 text-[#9b9ea9] shrink-0" />
+          </button>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onOpenCashewImport) onOpenCashewImport();
-                  else onOpenBackup();
-                }}
-                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#15241b] hover:bg-[#1f3627] text-[#a8dab5] text-xs font-medium border border-[#223a2b] transition-colors"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" />
-                <span>Import CSV</span>
-              </button>
-              <ChevronRight className="h-5 w-5 text-[#90929d] group-hover:text-[#e2e2e7] transition-colors" />
-            </div>
-          </div>
-
-          {/* Factory Reset App Option */}
-          <div
+          <button
+            type="button"
             onClick={onResetData}
-            className="p-4 sm:p-5 flex items-center justify-between hover:bg-[#1a1c22]/60 transition-colors cursor-pointer group"
+            className="w-full p-4 sm:px-5 flex items-center justify-between gap-3 hover:bg-[#2d191b]/50 transition-colors text-left"
           >
-            <div className="flex items-center gap-3.5">
-              <div className="h-11 w-11 rounded-2xl bg-[#2b1b1d] text-[#f2b8b5] flex items-center justify-center shrink-0 border border-[#48282b]">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="h-11 w-11 rounded-2xl bg-[#2d191b] text-[#f2b8b5] flex items-center justify-center shrink-0">
                 <RefreshCw className="h-5 w-5" />
               </div>
-              <div>
-                <div className="text-sm font-semibold text-[#e2e2e7] group-hover:text-[#f2b8b5] transition-colors">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#f2b8b5]">
                   Reset App &amp; Clear All Data
                 </div>
-                <div className="text-xs text-[#90929d] mt-0.5">
-                  Wipes all transactions, people, commitments, and resets
-                  account balances to clean zero state
+                <div className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                  Wipes transactions, friends, commitments &amp; resets balances
                 </div>
               </div>
             </div>
-
-            <ChevronRight className="h-5 w-5 text-[#90929d] group-hover:text-[#e2e2e7] transition-colors" />
-          </div>
+            <ChevronRight className="h-5 w-5 text-[#9b9ea9] shrink-0" />
+          </button>
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* 6. Group 3: App Architecture Information */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5">
-        <div className="flex items-center gap-3 mb-3">
-          <div className="h-9 w-9 rounded-xl bg-[#1a1c22] border border-[#262830] text-[#a8c7fa] flex items-center justify-center">
-            <Info className="h-4 w-4" />
+      {/* 6. Application Architecture Info */}
+      <SurfaceCard variant="low" className="p-4 sm:p-5 space-y-3">
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded-2xl bg-[#1e2028] text-[#a8c7fa] flex items-center justify-center shrink-0">
+            <Info className="h-5 w-5" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-              FinTrack PWA Architecture
+            <h3 className="text-sm font-semibold text-[#e4e5ea] m-0">
+              FinTrack Local-First PWA
             </h3>
-            <span className="text-[11px] text-[#90929d]">
-              Android 17 Material 3 • Dexie.js (IndexedDB) • Local-First
+            <span className="text-xs text-[#9b9ea9]">
+              Material 3 Expressive · IndexedDB · On-Device
             </span>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-[#23252c] text-xs">
-          <div className="bg-[#111216] p-2.5 rounded-2xl border border-[#1e2026]">
-            <div className="text-[#90929d] text-[10px]">Database Engine</div>
-            <div className="text-[#e2e2e7] font-medium mt-0.5">Dexie.js v4</div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+          <div className="bg-[#17181e] p-3 rounded-2xl">
+            <div className="text-[#9b9ea9] text-[11px]">Storage Engine</div>
+            <div className="text-[#e4e5ea] font-medium mt-0.5">Dexie v4</div>
           </div>
-          <div className="bg-[#111216] p-2.5 rounded-2xl border border-[#1e2026]">
-            <div className="text-[#90929d] text-[10px]">Data Privacy</div>
+          <div className="bg-[#17181e] p-3 rounded-2xl">
+            <div className="text-[#9b9ea9] text-[11px]">Privacy</div>
             <div className="text-[#a8dab5] font-medium mt-0.5">
               100% On-Device
             </div>
           </div>
-          <div className="bg-[#111216] p-2.5 rounded-2xl border border-[#1e2026] col-span-2 sm:col-span-1">
-            <div className="text-[#90929d] text-[10px]">PWA Status</div>
+          <div className="bg-[#17181e] p-3 rounded-2xl col-span-2 sm:col-span-1">
+            <div className="text-[#9b9ea9] text-[11px]">App Mode</div>
             <div className="text-[#d3e3fd] font-medium mt-0.5">
               {isAppInstalled ? "Installed Standalone" : "Offline Ready"}
             </div>
           </div>
         </div>
-      </div>
+      </SurfaceCard>
     </div>
   );
 }

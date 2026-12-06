@@ -86,6 +86,7 @@ export type TransactionType =
   | "shared_expense" // Split expense (e.g. DMart grocery split among 5 people)
   | "settlement_received" // Friend repays user (Pure asset transfer, NOT income)
   | "settlement_paid" // User repays friend (Pure debt settlement, NOT expense)
+  | "lent" // User lends money to a friend (Asset transfer to receivable, NOT expense)
   | "credit_card_payment"; // Payment from bank account to credit card
 
 export type SplitMode = "equal" | "exact" | "percentage" | "shares";

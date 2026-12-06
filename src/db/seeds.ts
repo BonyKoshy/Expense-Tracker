@@ -141,6 +141,17 @@ export const INITIAL_CATEGORIES: Category[] = [
     updatedAt: new Date().toISOString(),
   },
   {
+    id: "cat_mobile_recharge",
+    name: "Mobile Recharge",
+    type: "expense",
+    icon: "Smartphone",
+    color: "#7dd3fc", // Pastel Sky
+    monthlyBudget: 500,
+    isDefault: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
+  {
     id: "cat_shopping",
     name: "Shopping",
     type: "expense",

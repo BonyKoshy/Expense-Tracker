@@ -88,8 +88,19 @@ export function useFinanceData() {
 
   const confirmRecurringCommitment = async (comm: RecurringCommitment) => {
     const isRD = comm.type === "recurring_investment";
+    const isEmi = comm.type === "emi";
     const destAccount = comm.toAccountId || (isRD ? "acc_iccsl_rd" : undefined);
     const isTransfer = isRD && Boolean(destAccount);
+
+    // Ensure EMI commitments mark under Debt & EMIs if no specific category was set,
+    // while recurring investments (RD/savings) never count toward expense budget consumption.
+    const resolvedCategoryId = isEmi
+      ? comm.categoryId && comm.categoryId !== "cat_investments"
+        ? comm.categoryId
+        : "cat_debt"
+      : isRD
+        ? comm.categoryId || "cat_investments"
+        : comm.categoryId;
 
     const tx: Transaction = {
       id: `tx_rec_${Date.now()}`,
@@ -99,9 +110,9 @@ export function useFinanceData() {
       amount: comm.amount,
       accountId: comm.accountId,
       toAccountId: isTransfer ? destAccount : undefined,
-      categoryId: comm.categoryId,
+      categoryId: resolvedCategoryId,
       subcategoryId: comm.subcategoryId,
-      personalExpenseAmount: isTransfer ? 0 : comm.amount,
+      personalExpenseAmount: isRD || isTransfer ? 0 : comm.amount,
       isShared: false,
       paidByPersonId: "user",
       splits: [{ personId: "user", amount: comm.amount, isSettled: true }],
@@ -139,19 +150,32 @@ export function useFinanceData() {
   ) => {
     if (amount <= 0) return;
 
+    const primaryAcc =
+      accounts.find(
+        (a) =>
+          !a.isArchived &&
+          a.isDefault &&
+          a.type !== "credit_card" &&
+          a.type !== "investment",
+      ) ||
+      accounts.find((a) => !a.isArchived && a.type === "bank") ||
+      accounts.find((a) => !a.isArchived && a.type !== "credit_card");
+    const targetAccountId = primaryAcc?.id || "acc_hdfc_salary";
+    const targetAccountName = primaryAcc?.name || "Primary Bank";
+
     const settlementTx: Transaction = {
       id: `tx_settle_${Date.now()}`,
       type: "settlement_received",
       title: `${personName} GPay Settlement`,
       date: new Date().toISOString(),
       amount: amount,
-      accountId: "acc_hdfc_salary",
+      accountId: targetAccountId,
       personalExpenseAmount: 0,
       isShared: false,
       groupId: "group_514",
       paidByPersonId: personId,
       splits: [{ personId: personId, amount: amount, isSettled: true }],
-      notes: `Simulated settlement received from ${personName} via GPay UPI into HDFC Salary account.`,
+      notes: `Settlement received from ${personName} via GPay UPI into ${targetAccountName}.`,
       tags: ["gpay", "settlement", "pg-split"],
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),

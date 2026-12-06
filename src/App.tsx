@@ -1,7 +1,16 @@
-import { useEffect, useState, useCallback } from "react";
-import { Plus, CheckCircle2 } from "lucide-react";
+import { useEffect, useState, useCallback, useRef } from "react";
+import { Plus } from "lucide-react";
 import { db, ensureSeeded, resetDatabaseToDefaults } from "./db";
+import { Snackbar } from "./components/ui/Snackbar";
 import { formatINR } from "./utils/formatters";
+import {
+  type BudgetCycle,
+  computeCycleForStartDate,
+  formatCycleShortDate,
+  getCyclePaceStats,
+  resolveActiveCycle,
+  toLocalDateKey,
+} from "./utils/budgetCycle";
 import type { RecurringCommitment } from "./types";
 import { useFinanceData } from "./hooks/useFinanceData";
 import { usePwaInstall } from "./hooks/usePwaInstall";
@@ -25,10 +34,14 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavigationTab>("home");
   const [previousTab, setPreviousTab] = useState<NavigationTab>("home");
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showNotice = useCallback((msg: string, durationMs = 4000) => {
     setActionNotice(msg);
-    setTimeout(() => setActionNotice(null), durationMs);
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = setTimeout(() => setActionNotice(null), durationMs);
   }, []);
 
   // User Profile Name State
@@ -60,6 +73,13 @@ export default function App() {
 
   // Modals Visibility State
   const [isAddTxOpen, setIsAddTxOpen] = useState(false);
+  const [addTxInitialType, setAddTxInitialType] =
+    useState<import("./types").TransactionType | undefined>(undefined);
+  const [addTxInitialPersonId, setAddTxInitialPersonId] = useState<
+    string | undefined
+  >(undefined);
+  const [editingTx, setEditingTx] =
+    useState<import("./types").Transaction | null>(null);
   const [isAccountsOpen, setIsAccountsOpen] = useState(false);
   const [isPeopleOpen, setIsPeopleOpen] = useState(false);
   const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
@@ -89,6 +109,44 @@ export default function App() {
       // ignore
     }
     showNotice(`Overall monthly budget set to ${formatINR(amount)}.`);
+  };
+
+  // Custom Salary / Budget Cycle State (persisted in localStorage)
+  const [storedBudgetCycle, setStoredBudgetCycle] =
+    useState<BudgetCycle | null>(() => {
+      try {
+        const raw = localStorage.getItem("fintrack_budget_cycle");
+        return raw ? (JSON.parse(raw) as BudgetCycle) : null;
+      } catch {
+        return null;
+      }
+    });
+
+  const activeBudgetCycle = resolveActiveCycle(storedBudgetCycle);
+
+  const handleRefreshBudgetCycle = () => {
+    const todayKey = toLocalDateKey(new Date());
+    const nextCycle = computeCycleForStartDate(todayKey);
+    setStoredBudgetCycle(nextCycle);
+    try {
+      localStorage.setItem("fintrack_budget_cycle", JSON.stringify(nextCycle));
+    } catch {
+      // ignore
+    }
+    const { totalDays } = getCyclePaceStats(nextCycle);
+    showNotice(
+      `Budget cycle refreshed: ${formatCycleShortDate(nextCycle.startDate)} – ${formatCycleShortDate(nextCycle.endDate)} (${totalDays} days).`,
+    );
+  };
+
+  const handleResetBudgetCycle = () => {
+    setStoredBudgetCycle(null);
+    try {
+      localStorage.removeItem("fintrack_budget_cycle");
+    } catch {
+      // ignore
+    }
+    showNotice("Budget cycle reset to standard calendar month.");
   };
 
   const handleUpdateCategoryBudget = async (
@@ -227,6 +285,8 @@ export default function App() {
       try {
         await resetDatabaseToDefaults();
         localStorage.removeItem("fintrack_monthly_budget");
+        localStorage.removeItem("fintrack_budget_cycle");
+        setStoredBudgetCycle(null);
         setOverallMonthlyBudget(25000);
         showNotice("App reset successfully to clean factory state.");
       } catch (err) {
@@ -249,16 +309,15 @@ export default function App() {
         onBackFromSettings={() => setActiveTab(previousTab)}
       />
 
-      {/* Global Notification Banner */}
-      {actionNotice && (
-        <div className="bg-[#15241b] border-b border-[#22382a] px-4 py-2.5 text-xs text-[#a8dab5] flex items-center justify-center gap-2">
-          <CheckCircle2 className="h-4 w-4 text-[#a8dab5] shrink-0" />
-          <span>{actionNotice}</span>
-        </div>
-      )}
-
       {/* Main Content Area */}
-      <main className="flex-1 px-4 sm:px-6 py-4 pb-24">
+      <main
+        className="flex-1 w-full max-w-5xl mx-auto pt-3 sm:pt-4"
+        style={{
+          paddingLeft: "max(0.75rem, env(safe-area-inset-left, 0px))",
+          paddingRight: "max(0.75rem, env(safe-area-inset-right, 0px))",
+          paddingBottom: "calc(8rem + env(safe-area-inset-bottom, 0px))",
+        }}
+      >
         {activeTab === "home" && (
           <HomeView
             breakdown={finance.breakdown}
@@ -285,6 +344,9 @@ export default function App() {
             people={finance.people}
             breakdown={finance.breakdown}
             overallMonthlyBudget={overallMonthlyBudget}
+            budgetCycle={activeBudgetCycle}
+            onRefreshBudgetCycle={handleRefreshBudgetCycle}
+            onResetBudgetCycle={handleResetBudgetCycle}
             onOpenAccounts={() => setIsAccountsOpen(true)}
             onOpenRecurring={() => setIsRecurringOpen(true)}
             onOpenSettings={() => handleNavigate("settings")}
@@ -300,6 +362,10 @@ export default function App() {
             groups={finance.groups}
             people={finance.people}
             onDeleteTx={handleDeleteTx}
+            onEditTx={(tx) => {
+              setEditingTx(tx);
+              setIsAddTxOpen(true);
+            }}
             onNewTx={() => setIsAddTxOpen(true)}
           />
         )}
@@ -310,7 +376,13 @@ export default function App() {
             people={finance.people}
             transactions={finance.transactions}
             totalReceivables={finance.breakdown.totalReceivables}
+            totalPayables={finance.breakdown.totalPayables}
             onOpenPeople={() => setIsPeopleOpen(true)}
+            onLendMoney={(personId) => {
+              setAddTxInitialType("lent");
+              setAddTxInitialPersonId(personId);
+              setIsAddTxOpen(true);
+            }}
             onSimulateSettlement={handleSimulateSettlement}
           />
         )}
@@ -348,16 +420,25 @@ export default function App() {
         )}
       </main>
 
-      {/* Floating Action Button (Stock Android 17 FAB: Simple Plus Icon Only) */}
-      <button
-        type="button"
-        onClick={() => setIsAddTxOpen(true)}
-        title="New Transaction"
-        aria-label="New Transaction"
-        className="fixed bottom-24 right-5 sm:right-7 z-30 h-16 w-16 rounded-[22px] bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#0d2238] shadow-2xl flex items-center justify-center active:scale-90 transition-all border border-[#b8d4ff]/20"
-      >
-        <Plus className="h-7 w-7 stroke-[2.5]" />
-      </button>
+      {/* Floating Action Button (Material 3 Expressive 56x56px FAB, hidden in Settings) */}
+      {activeTab !== "settings" && (
+        <button
+          type="button"
+          onClick={() => setIsAddTxOpen(true)}
+          title="New Transaction"
+          aria-label="New Transaction"
+          style={{
+            bottom: "calc(5.75rem + env(safe-area-inset-bottom, 0px))",
+            right: "max(1rem, env(safe-area-inset-right, 0px))",
+          }}
+          className="fixed sm:right-7 z-40 h-14 w-14 rounded-[18px] bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] shadow-xl flex items-center justify-center active:scale-95 transition-transform"
+        >
+          <Plus className="h-6 w-6 stroke-[2.5]" />
+        </button>
+      )}
+
+      {/* Floating Material 3 Snackbar */}
+      <Snackbar message={actionNotice} onDismiss={() => setActionNotice(null)} />
 
       {/* Android 17 / Material 3 Bottom Navigation Bar */}
       <BottomNavBar activeTab={activeTab} onNavigate={handleNavigate} />
@@ -365,12 +446,20 @@ export default function App() {
       {/* Modals Styled as Material 3 Bottom Sheets */}
       <AddTransactionModal
         isOpen={isAddTxOpen}
-        onClose={() => setIsAddTxOpen(false)}
+        onClose={() => {
+          setIsAddTxOpen(false);
+          setAddTxInitialType(undefined);
+          setAddTxInitialPersonId(undefined);
+          setEditingTx(null);
+        }}
         accounts={finance.accounts}
         categories={finance.categories}
         subcategories={finance.subcategories}
         people={finance.people}
         groups={finance.groups}
+        initialType={addTxInitialType}
+        initialPersonId={addTxInitialPersonId}
+        editingTx={editingTx}
         onSuccess={showNotice}
       />
 

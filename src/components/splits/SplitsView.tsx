@@ -2,20 +2,27 @@ import { useState, useMemo } from "react";
 import {
   Users,
   ArrowDownLeft,
-  X,
+  ArrowUpRight,
   CheckCircle,
   ChevronRight,
   Clock,
+  UserPlus,
 } from "lucide-react";
 import type { Group, Person, Transaction } from "../../types";
 import { formatINR, formatDate } from "../../utils/formatters";
+import { SurfaceCard } from "../ui/SurfaceCard";
+import { EmptyState } from "../ui/EmptyState";
+import { StatusBadge } from "../ui/StatusBadge";
+import { BottomSheet } from "../ui/BottomSheet";
 
 interface SplitsViewProps {
   groups: Group[];
   people: Person[];
   transactions: Transaction[];
   totalReceivables: number;
+  totalPayables?: number;
   onOpenPeople: () => void;
+  onLendMoney?: (personId?: string) => void;
   onSimulateSettlement: (
     personId: string,
     personName: string,
@@ -28,27 +35,37 @@ export function SplitsView({
   people,
   transactions,
   totalReceivables,
+  totalPayables: totalPayablesProp,
   onOpenPeople,
+  onLendMoney,
   onSimulateSettlement,
 }: SplitsViewProps) {
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [viewFilter, setViewFilter] = useState<"pending" | "all">("pending");
 
+  const totalPayables = useMemo(() => {
+    if (typeof totalPayablesProp === "number") return totalPayablesProp;
+    return people.reduce(
+      (sum, p) => sum + (p.netBalance < 0 ? Math.abs(p.netBalance) : 0),
+      0,
+    );
+  }, [totalPayablesProp, people]);
+
+  const netSurplus = totalReceivables - totalPayables;
+
   const selectedPerson = useMemo(() => {
     return people.find((p) => p.id === selectedPersonId) || null;
   }, [people, selectedPersonId]);
 
-  // All shared expenses and settlements involving the selected person
   const personTransactions = useMemo(() => {
     if (!selectedPerson) return [];
     return transactions.filter((tx) => {
-      if (tx.type === "shared_expense") {
-        return (
-          tx.paidByPersonId === selectedPerson.id ||
-          tx.splits?.some((s) => s.personId === selectedPerson.id)
-        );
-      }
-      if (tx.type === "settlement_received" || tx.type === "settlement_paid") {
+      if (
+        tx.type === "shared_expense" ||
+        tx.type === "settlement_received" ||
+        tx.type === "settlement_paid" ||
+        tx.type === "lent"
+      ) {
         return (
           tx.paidByPersonId === selectedPerson.id ||
           tx.splits?.some((s) => s.personId === selectedPerson.id)
@@ -58,7 +75,6 @@ export function SplitsView({
     });
   }, [transactions, selectedPerson]);
 
-  // Extract pending (unsettled) split items for the selected person
   const pendingItems = useMemo(() => {
     if (!selectedPerson) return [];
     const items: {
@@ -69,8 +85,17 @@ export function SplitsView({
     }[] = [];
 
     for (const tx of personTransactions) {
-      if (tx.type === "shared_expense") {
-        // Case 1: User paid the bill, friend has an unsettled split share
+      if (tx.type === "lent") {
+        const split = tx.splits?.find((s) => s.personId === selectedPerson.id);
+        if (split && !split.isSettled && selectedPerson.netBalance > 0) {
+          items.push({
+            tx,
+            type: "receivable",
+            shareAmount: split.amount || tx.amount,
+            role: "You lent money",
+          });
+        }
+      } else if (tx.type === "shared_expense") {
         if (!tx.paidByPersonId || tx.paidByPersonId === "user") {
           const split = tx.splits?.find(
             (s) => s.personId === selectedPerson.id,
@@ -83,9 +108,7 @@ export function SplitsView({
               role: "You swiped the bill",
             });
           }
-        }
-        // Case 2: Friend paid the bill, user has an unsettled split share
-        else if (tx.paidByPersonId === selectedPerson.id) {
+        } else if (tx.paidByPersonId === selectedPerson.id) {
           const userSplit = tx.splits?.find((s) => s.personId === "user");
           const userShare = userSplit
             ? userSplit.amount
@@ -109,482 +132,555 @@ export function SplitsView({
   }, [pendingItems]);
 
   return (
-    <div className="space-y-4">
-      {/* Top Bar */}
+    <div className="space-y-4 sm:space-y-5 pb-4">
+      {/* Top Action Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-[#e2e2e7] m-0">
-            Shared Expenses &amp; Debt
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold text-[#e4e5ea] m-0">
+            Shared Splits &amp; Lending
           </h2>
-          <p className="text-xs text-[#90929d] mt-0.5">
-            Click any friend to inspect pending due transactions
+          <p className="text-xs text-[#9b9ea9] mt-0.5">
+            Tap any friend to inspect itemized pending dues
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {onLendMoney && (
+            <button
+              type="button"
+              onClick={() => onLendMoney()}
+              className="min-h-[44px] px-4 py-2 rounded-full bg-[#2b1f16] hover:bg-[#38291e] text-xs font-semibold text-[#ffb787] border border-[#463122] flex items-center gap-1.5 transition-colors active:scale-95"
+            >
+              <ArrowUpRight className="h-4 w-4" />
+              <span>Lend Money</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenPeople}
-            className="px-4 py-2 rounded-full bg-[#1a1c22] hover:bg-[#202228] text-xs font-semibold text-[#e2e2e7] border border-[#262830] flex items-center gap-1.5 transition-colors active:scale-95 min-h-[38px]"
+            className="min-h-[44px] px-4 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-xs font-semibold text-[#e4e5ea] flex items-center gap-1.5 transition-colors active:scale-95"
           >
-            <Users className="h-4 w-4" />
-            <span>Manage Friends</span>
+            <Users className="h-4 w-4 text-[#a8c7fa]" />
+            <span>Friends &amp; Groups</span>
           </button>
-          <span className="text-xs font-semibold px-3.5 py-2 rounded-full bg-[#2a1f17] text-[#ffb787] border border-[#3d2c20]">
-            Receivables: {formatINR(totalReceivables)}
-          </span>
         </div>
       </div>
 
-      {/* Groups Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {groups.map((grp) => (
-          <div
-            key={grp.id}
-            className="rounded-[24px] bg-[#16171c] border border-[#23252c] p-4 flex items-center justify-between"
-          >
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-[#e2e2e7]">
-                  {grp.name}
-                </span>
-                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#1a2536] text-[#d3e3fd] border border-[#283a54]">
-                  Group
-                </span>
-              </div>
-              {grp.description && (
-                <p className="text-xs text-[#90929d] mt-1">{grp.description}</p>
-              )}
-              <div className="text-[11px] text-[#c4c6cf] mt-2">
-                {grp.memberIds.length} members
-              </div>
-            </div>
+      {/* Receivables, You Owe & Surplus Summary Strip (2 cols on narrow phones, 3 cols on sm+) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        <SurfaceCard className="p-3.5 sm:p-4">
+          <div className="text-[11px] font-medium text-[#9b9ea9]">
+            Receivables
           </div>
-        ))}
+          <div className="text-base sm:text-xl font-bold font-mono text-[#ffb787] mt-1 truncate">
+            {formatINR(totalReceivables)}
+          </div>
+          <div className="text-[11px] text-[#9b9ea9] mt-0.5">
+            Friends owe you
+          </div>
+        </SurfaceCard>
+
+        <SurfaceCard className="p-3.5 sm:p-4">
+          <div className="text-[11px] font-medium text-[#9b9ea9]">You Owe</div>
+          <div className="text-base sm:text-xl font-bold font-mono text-[#f2b8b5] mt-1 truncate">
+            {formatINR(totalPayables)}
+          </div>
+          <div className="text-[11px] text-[#9b9ea9] mt-0.5">Payables due</div>
+        </SurfaceCard>
+
+        <SurfaceCard className="col-span-2 sm:col-span-1 p-3.5 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-[#9b9ea9]">
+              {netSurplus >= 0 ? "Net Surplus" : "Net Owe"}
+            </span>
+            <StatusBadge
+              tone={netSurplus >= 0 ? "success" : "danger"}
+              className="text-[10px]"
+            >
+              {netSurplus >= 0 ? "Surplus" : "Deficit"}
+            </StatusBadge>
+          </div>
+          <div
+            className={`text-base sm:text-xl font-bold font-mono mt-1 truncate ${
+              netSurplus >= 0 ? "text-[#a8dab5]" : "text-[#f2b8b5]"
+            }`}
+          >
+            {netSurplus >= 0 ? "+" : "-"}
+            {formatINR(Math.abs(netSurplus))}
+          </div>
+          <div className="text-[11px] text-[#9b9ea9] mt-0.5">
+            {netSurplus >= 0 ? "Net receivable" : "Net payable"}
+          </div>
+        </SurfaceCard>
       </div>
 
-      {/* People & Balances Ledger */}
-      <div className="rounded-[28px] bg-[#16171c] border border-[#23252c] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#23252c] flex items-center justify-between">
-          <div>
-            <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-              Friends Ledger
+      {/* Groups Section */}
+      {groups.length > 0 && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {groups.map((grp) => (
+            <SurfaceCard
+              key={grp.id}
+              variant="low"
+              className="p-4 flex items-center justify-between gap-3"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-semibold text-[#e4e5ea] truncate">
+                    {grp.name}
+                  </span>
+                  <StatusBadge tone="primary" className="text-[10px]">
+                    Group
+                  </StatusBadge>
+                </div>
+                {grp.description && (
+                  <p className="text-xs text-[#9b9ea9] mt-1 truncate">
+                    {grp.description}
+                  </p>
+                )}
+                <div className="text-[11px] text-[#c4c7d0] mt-1.5">
+                  {grp.memberIds.length} member
+                  {grp.memberIds.length === 1 ? "" : "s"}
+                </div>
+              </div>
+            </SurfaceCard>
+          ))}
+        </div>
+      )}
+
+      {/* Friends Ledger */}
+      <SurfaceCard className="overflow-hidden">
+        <div className="px-4 sm:px-5 py-4 border-b border-[#252730] flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-sm sm:text-base font-semibold text-[#e4e5ea] m-0">
+              Friends Ledger ({people.length})
             </h3>
-            <p className="text-xs text-[#90929d] mt-0.5">
-              Tap any friend card to view their itemized pending dues
+            <p className="text-xs text-[#9b9ea9] mt-0.5">
+              Inspect pending dues, lend money, or settle via GPay
             </p>
           </div>
         </div>
 
-        <div className="divide-y divide-[#1c1d22]">
-          {people.map((p) => {
-            const owesMe = p.netBalance > 0;
-            const isSettled = p.netBalance === 0;
+        {people.length === 0 ? (
+          <div className="p-4">
+            <EmptyState
+              icon={<UserPlus className="h-6 w-6" />}
+              title="No Friends Added Yet"
+              description="Add friends and PG groups to track split bills, money lent, and GPay settlements."
+              tone="warning"
+              action={
+                <button
+                  type="button"
+                  onClick={onOpenPeople}
+                  className="min-h-[44px] px-5 py-2.5 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] text-xs font-semibold"
+                >
+                  Add Friends
+                </button>
+              }
+            />
+          </div>
+        ) : (
+          <div className="divide-y divide-[#252730]">
+            {people.map((p) => {
+              const owesMe = p.netBalance > 0;
+              const isSettled = p.netBalance === 0;
 
-            return (
-              <div
-                key={p.id}
-                onClick={() => {
-                  setSelectedPersonId(p.id);
-                  setViewFilter("pending");
-                }}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#1a1c22]/70 cursor-pointer transition-all group"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-2xl bg-[#1a2536] flex items-center justify-center text-lg shrink-0 border border-[#262830]">
-                    {p.avatar || "👤"}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-[#e2e2e7] text-sm group-hover:text-[#a8c7fa] transition-colors">
-                        {p.name}
-                      </span>
-                      {p.notes && (
-                        <span className="text-[10px] text-[#90929d] px-2 py-0.5 rounded-full bg-[#111216] border border-[#1e2026]">
-                          {p.notes}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-[#90929d] mt-0.5">
-                      {p.phone && <span>{p.phone}</span>}
-                      {p.upiId && (
-                        <>
-                          <span>•</span>
-                          <span className="font-mono text-[#a8c7fa]">
-                            {p.upiId}
-                          </span>
-                        </>
-                      )}
-                      <span>•</span>
-                      <span className="text-[11px] text-[#a8c7fa]/80 underline decoration-[#a8c7fa]/30">
-                        View itemized dues ›
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3 self-end sm:self-center">
-                  <div className="text-right">
-                    <div
-                      className={`text-sm font-semibold font-mono ${
-                        owesMe
-                          ? "text-[#ffb787]"
-                          : isSettled
-                            ? "text-[#90929d]"
-                            : "text-[#f2b8b5]"
-                      }`}
-                    >
-                      {isSettled
-                        ? "Settled (₹0)"
-                        : owesMe
-                          ? `Owes you ${formatINR(p.netBalance)}`
-                          : `You owe ${formatINR(Math.abs(p.netBalance))}`}
-                    </div>
-                    <div className="text-[10px] text-[#90929d]">
-                      {owesMe
-                        ? "Receivable"
-                        : isSettled
-                          ? "Settled"
-                          : "Payable"}
-                    </div>
-                  </div>
-
-                  {owesMe && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSimulateSettlement(p.id, p.name, p.netBalance);
-                      }}
-                      className="px-4 py-2 rounded-full bg-[#15241b] hover:bg-[#1c2e22] text-[#a8dab5] text-xs font-semibold border border-[#22382a] transition-colors flex items-center gap-1.5 active:scale-95 min-h-[38px]"
-                      title="Settle full balance via GPay"
-                    >
-                      <ArrowDownLeft className="h-4 w-4" />
-                      <span>Settle via GPay</span>
-                    </button>
-                  )}
-
-                  <ChevronRight className="h-4 w-4 text-[#90929d] opacity-50 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all hidden sm:block" />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* ======================================================== */}
-      {/* PENDING DUE BREAKDOWN MODAL                                */}
-      {/* ======================================================== */}
-      {selectedPerson && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-          <div className="bg-[#16171c] border border-[#23252c] rounded-t-[28px] sm:rounded-[28px] w-full max-w-xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 sm:zoom-in-95 duration-150">
-            {/* Mobile Drag Handle */}
-            <div className="w-10 h-1 rounded-full bg-[#23252c] mx-auto mt-3 mb-1 shrink-0 sm:hidden" />
-
-            {/* Modal Header */}
-            <div className="px-5 py-3.5 border-b border-[#23252c] flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-3">
-                <div className="h-10 w-10 rounded-2xl bg-[#1a2536] flex items-center justify-center text-lg border border-[#262830]">
-                  {selectedPerson.avatar || "👤"}
-                </div>
-                <div>
-                  <h2 className="text-base font-semibold text-[#e2e2e7] m-0">
-                    {selectedPerson.name}
-                  </h2>
-                  <p className="text-xs text-[#90929d] mt-0.5">
-                    Itemized Pending Due Breakdown
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedPersonId(null)}
-                className="h-9 w-9 rounded-full flex items-center justify-center text-[#c4c6cf] hover:text-[#e2e2e7] hover:bg-[#1a1c22] transition-colors"
-                aria-label="Close"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {/* Modal Body */}
-            <div className="p-5 overflow-y-auto space-y-4">
-              {/* Due Balance Hero Card */}
-              <div className="bg-[#111216] border border-[#23252c] rounded-3xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-inner">
-                <div>
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#90929d]">
-                    Net Financial Balance
-                  </span>
-                  <div className="flex items-baseline gap-2 mt-0.5">
-                    <span
-                      className={`text-2xl sm:text-3xl font-bold font-mono ${
-                        selectedPerson.netBalance > 0
-                          ? "text-[#ffb787]"
-                          : selectedPerson.netBalance < 0
-                            ? "text-[#f2b8b5]"
-                            : "text-[#a8dab5]"
-                      }`}
-                    >
-                      {formatINR(Math.abs(selectedPerson.netBalance))}
-                    </span>
-                    <span className="text-xs font-medium text-[#c4c6cf]">
-                      {selectedPerson.netBalance > 0
-                        ? "Owed to you"
-                        : selectedPerson.netBalance < 0
-                          ? "You owe friend"
-                          : "Fully Settled"}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[#90929d] mt-1">
-                    {selectedPerson.netBalance > 0
-                      ? "Total outstanding receivable across unpaid split purchases"
-                      : selectedPerson.netBalance < 0
-                        ? "Payable balance to be reimbursed to friend"
-                        : "All past split purchases have been cleared"}
-                  </p>
-                </div>
-
-                {selectedPerson.netBalance > 0 && (
+              return (
+                <div
+                  key={p.id}
+                  className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#1e2028]/50 transition-colors"
+                >
+                  {/* Semantic Row Trigger Button */}
                   <button
                     type="button"
                     onClick={() => {
-                      onSimulateSettlement(
-                        selectedPerson.id,
-                        selectedPerson.name,
-                        selectedPerson.netBalance,
-                      );
-                      setSelectedPersonId(null);
+                      setSelectedPersonId(p.id);
+                      setViewFilter("pending");
                     }}
-                    className="px-4 py-2.5 rounded-2xl bg-[#15241b] hover:bg-[#1d3224] text-[#a8dab5] text-xs font-semibold border border-[#22382a] flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all shrink-0"
+                    className="flex items-center justify-between gap-3 flex-1 min-w-0 text-left rounded-xl py-1 focus-visible:outline-2"
                   >
-                    <ArrowDownLeft className="h-4 w-4" />
-                    <span>Settle {formatINR(selectedPerson.netBalance)}</span>
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="h-11 w-11 rounded-2xl bg-[#1a2536] flex items-center justify-center text-lg shrink-0">
+                        {p.avatar || "👤"}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-[#e4e5ea] text-sm truncate">
+                            {p.name}
+                          </span>
+                          {p.notes && (
+                            <span className="text-[10px] text-[#9b9ea9] px-2 py-0.5 rounded-full bg-[#121318]">
+                              {p.notes}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#9b9ea9] mt-0.5">
+                          {p.upiId ? (
+                            <span className="font-mono text-[#a8c7fa] truncate">
+                              {p.upiId}
+                            </span>
+                          ) : p.phone ? (
+                            <span>{p.phone}</span>
+                          ) : (
+                            <span>Tap to inspect dues</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`text-sm font-semibold font-mono ${
+                          owesMe
+                            ? "text-[#ffb787]"
+                            : isSettled
+                              ? "text-[#9b9ea9]"
+                              : "text-[#f2b8b5]"
+                        }`}
+                      >
+                        {isSettled
+                          ? "₹0.00"
+                          : owesMe
+                            ? `+${formatINR(p.netBalance)}`
+                            : `-${formatINR(Math.abs(p.netBalance))}`}
+                      </div>
+                      <div className="text-[11px] text-[#9b9ea9]">
+                        {owesMe
+                          ? "Receivable"
+                          : isSettled
+                            ? "Settled"
+                            : "You owe"}
+                      </div>
+                    </div>
                   </button>
+
+                  {/* Separate Sibling Action Buttons */}
+                  <div className="flex items-center justify-end gap-2 shrink-0">
+                    {onLendMoney && (
+                      <button
+                        type="button"
+                        onClick={() => onLendMoney(p.id)}
+                        className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-[#ffb787] text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition-transform"
+                        title={`Lend money to ${p.name}`}
+                      >
+                        <ArrowUpRight className="h-4 w-4" />
+                        <span>Lend</span>
+                      </button>
+                    )}
+
+                    {owesMe && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSimulateSettlement(p.id, p.name, p.netBalance)
+                        }
+                        className="min-h-[44px] px-4 py-2 rounded-full bg-[#14251b] hover:bg-[#1c3224] text-[#a8dab5] text-xs font-semibold border border-[#233d2d] transition-colors flex items-center gap-1.5 active:scale-95"
+                        title={`Settle full balance from ${p.name} via GPay`}
+                      >
+                        <ArrowDownLeft className="h-4 w-4" />
+                        <span>Settle</span>
+                      </button>
+                    )}
+
+                    <ChevronRight
+                      className="h-4 w-4 text-[#9b9ea9] hidden sm:block"
+                      aria-hidden="true"
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </SurfaceCard>
+
+      {/* Itemized Pending Due Bottom Sheet */}
+      <BottomSheet
+        isOpen={Boolean(selectedPerson)}
+        onClose={() => setSelectedPersonId(null)}
+        title={selectedPerson?.name || "Friend"}
+        subtitle="Itemized Pending Dues & History"
+        icon={
+          <span className="text-lg leading-none">
+            {selectedPerson?.avatar || "👤"}
+          </span>
+        }
+        footer={
+          <div className="flex items-center justify-between gap-2">
+            {selectedPerson && onLendMoney ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const id = selectedPerson.id;
+                  setSelectedPersonId(null);
+                  onLendMoney(id);
+                }}
+                className="min-h-[44px] px-4 py-2 rounded-full bg-[#2b1f16] hover:bg-[#38291e] text-xs font-semibold text-[#ffb787] border border-[#463122] flex items-center gap-1.5"
+              >
+                <ArrowUpRight className="h-4 w-4" />
+                <span>Lend Money</span>
+              </button>
+            ) : (
+              <div />
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedPersonId(null)}
+              className="min-h-[44px] px-5 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-xs font-semibold text-[#e4e5ea]"
+            >
+              Close
+            </button>
+          </div>
+        }
+      >
+        {selectedPerson && (
+          <div className="space-y-4">
+            {/* Net Balance Card */}
+            <div className="bg-[#121318] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#9b9ea9]">
+                  Net Financial Balance
+                </span>
+                <div className="flex items-baseline gap-2 mt-1">
+                  <span
+                    className={`text-2xl font-bold font-mono ${
+                      selectedPerson.netBalance > 0
+                        ? "text-[#ffb787]"
+                        : selectedPerson.netBalance < 0
+                          ? "text-[#f2b8b5]"
+                          : "text-[#a8dab5]"
+                    }`}
+                  >
+                    {formatINR(Math.abs(selectedPerson.netBalance))}
+                  </span>
+                  <span className="text-xs font-medium text-[#c4c7d0]">
+                    {selectedPerson.netBalance > 0
+                      ? "Owed to you"
+                      : selectedPerson.netBalance < 0
+                        ? "You owe"
+                        : "Settled"}
+                  </span>
+                </div>
+              </div>
+
+              {selectedPerson.netBalance > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSimulateSettlement(
+                      selectedPerson.id,
+                      selectedPerson.name,
+                      selectedPerson.netBalance,
+                    );
+                    setSelectedPersonId(null);
+                  }}
+                  className="min-h-[44px] px-4 py-2 rounded-full bg-[#14251b] hover:bg-[#1c3224] text-[#a8dab5] text-xs font-semibold border border-[#233d2d] flex items-center justify-center gap-1.5 shrink-0"
+                >
+                  <ArrowDownLeft className="h-4 w-4" />
+                  <span>Settle {formatINR(selectedPerson.netBalance)}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Filter Switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex rounded-full bg-[#121318] p-1">
+                <button
+                  type="button"
+                  onClick={() => setViewFilter("pending")}
+                  className={`min-h-[40px] px-3.5 rounded-full text-xs font-medium transition-colors ${
+                    viewFilter === "pending"
+                      ? "bg-[#1a2536] text-[#d3e3fd] font-semibold"
+                      : "text-[#9b9ea9] hover:text-[#e4e5ea]"
+                  }`}
+                >
+                  Pending ({pendingItems.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewFilter("all")}
+                  className={`min-h-[40px] px-3.5 rounded-full text-xs font-medium transition-colors ${
+                    viewFilter === "all"
+                      ? "bg-[#1a2536] text-[#d3e3fd] font-semibold"
+                      : "text-[#9b9ea9] hover:text-[#e4e5ea]"
+                  }`}
+                >
+                  History ({personTransactions.length})
+                </button>
+              </div>
+
+              <span className="text-xs font-mono text-[#9b9ea9]">
+                {viewFilter === "pending"
+                  ? `Sum ${formatINR(pendingSum)}`
+                  : `${personTransactions.length} records`}
+              </span>
+            </div>
+
+            {viewFilter === "pending" ? (
+              <div className="space-y-2.5">
+                {pendingItems.length === 0 ? (
+                  <EmptyState
+                    icon={<CheckCircle className="h-6 w-6" />}
+                    title="No Pending Dues"
+                    description={`All shared bills and loans with ${selectedPerson.name} are cleared.`}
+                    tone="success"
+                  />
+                ) : (
+                  pendingItems.map(({ tx, shareAmount, role }) => {
+                    const groupName = tx.groupId
+                      ? groups.find((g) => g.id === tx.groupId)?.name
+                      : null;
+
+                    return (
+                      <div
+                        key={tx.id}
+                        className="p-3.5 rounded-2xl bg-[#121318] flex items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-xs sm:text-sm text-[#e4e5ea]">
+                              {tx.title}
+                            </span>
+                            {groupName && (
+                              <StatusBadge
+                                tone="primary"
+                                className="text-[10px]"
+                              >
+                                {groupName}
+                              </StatusBadge>
+                            )}
+                            <StatusBadge
+                              tone="warning"
+                              icon={<Clock className="h-3 w-3" />}
+                              className="text-[10px]"
+                            >
+                              Pending
+                            </StatusBadge>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9b9ea9]">
+                            <span>{formatDate(tx.date)}</span>
+                            <span>·</span>
+                            <span>Total {formatINR(tx.amount)}</span>
+                            <span>·</span>
+                            <span className="text-[#c4c7d0]">{role}</span>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-xs sm:text-sm font-bold font-mono text-[#ffb787]">
+                            +{formatINR(shareAmount)}
+                          </div>
+                          <div className="text-[10px] text-[#9b9ea9]">Due</div>
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
+            ) : (
+              <div className="space-y-2.5">
+                {personTransactions.length === 0 ? (
+                  <EmptyState
+                    icon={<Users className="h-6 w-6" />}
+                    title="No Shared History"
+                    description={`No split bills, loans, or settlements logged with ${selectedPerson.name}.`}
+                    tone="neutral"
+                  />
+                ) : (
+                  personTransactions.map((tx) => {
+                    const isSettlement =
+                      tx.type === "settlement_received" ||
+                      tx.type === "settlement_paid";
+                    const isLent = tx.type === "lent";
+                    const isUserPayer =
+                      !tx.paidByPersonId || tx.paidByPersonId === "user";
+                    const split = tx.splits?.find(
+                      (s) => s.personId === selectedPerson.id,
+                    );
+                    const isSettled = split ? split.isSettled : true;
 
-              {/* View Filter Switcher */}
-              <div className="flex items-center justify-between border-b border-[#23252c] pb-2">
-                <div className="flex rounded-xl bg-[#111216] p-1 border border-[#1e2026]">
-                  <button
-                    type="button"
-                    onClick={() => setViewFilter("pending")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                      viewFilter === "pending"
-                        ? "bg-[#1a2536] text-[#d3e3fd]"
-                        : "text-[#90929d] hover:text-[#e2e2e7]"
-                    }`}
-                  >
-                    Pending Due ({pendingItems.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewFilter("all")}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                      viewFilter === "all"
-                        ? "bg-[#1a2536] text-[#d3e3fd]"
-                        : "text-[#90929d] hover:text-[#e2e2e7]"
-                    }`}
-                  >
-                    All History ({personTransactions.length})
-                  </button>
-                </div>
-
-                <span className="text-[11px] text-[#90929d]">
-                  {viewFilter === "pending"
-                    ? `Sum: ${formatINR(pendingSum)}`
-                    : `${personTransactions.length} records`}
-                </span>
-              </div>
-
-              {/* VIEW 1: PENDING DUE ONLY (DEFAULT) */}
-              {viewFilter === "pending" && (
-                <div className="space-y-2.5">
-                  {pendingItems.length === 0 ? (
-                    <div className="p-8 rounded-2xl bg-[#111216] border border-[#23252c] text-center space-y-2">
-                      <div className="w-10 h-10 rounded-2xl bg-[#15241b] text-[#a8dab5] border border-[#22382a] mx-auto flex items-center justify-center">
-                        <CheckCircle className="h-5 w-5" />
-                      </div>
-                      <h4 className="text-sm font-semibold text-[#e2e2e7] m-0">
-                        No Pending Due Transactions
-                      </h4>
-                      <p className="text-xs text-[#90929d] max-w-sm mx-auto">
-                        All shared bills with {selectedPerson.name} are settled.
-                        No outstanding shares remain unpaid.
-                      </p>
-                    </div>
-                  ) : (
-                    pendingItems.map(({ tx, shareAmount, role }) => {
-                      const groupName = tx.groupId
-                        ? groups.find((g) => g.id === tx.groupId)?.name
-                        : null;
-
-                      return (
-                        <div
-                          key={tx.id}
-                          className="p-3.5 rounded-2xl bg-[#111216] border border-[#23252c] hover:border-[#2e313b] flex items-center justify-between gap-3 transition-colors"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-xs sm:text-sm text-[#e2e2e7]">
-                                {tx.title}
-                              </span>
-                              {groupName && (
-                                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#1a2536] text-[#d3e3fd] border border-[#263750]">
-                                  {groupName}
-                                </span>
-                              )}
-                              <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#2a1f17] text-[#ffb787] border border-[#422e1e] flex items-center gap-1">
-                                <Clock className="h-3 w-3" />
-                                <span>Pending Due</span>
-                              </span>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#90929d]">
-                              <span>{formatDate(tx.date)}</span>
-                              <span>•</span>
-                              <span>Total Bill: {formatINR(tx.amount)}</span>
-                              <span>•</span>
-                              <span className="text-[#c4c6cf]">{role}</span>
-                            </div>
-
-                            {tx.notes && (
-                              <p className="text-[11px] text-[#90929d] italic mt-0.5">
-                                {tx.notes}
-                              </p>
+                    return (
+                      <div
+                        key={tx.id}
+                        className="p-3.5 rounded-2xl bg-[#121318] flex items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-xs sm:text-sm text-[#e4e5ea]">
+                              {tx.title}
+                            </span>
+                            {isSettlement ? (
+                              <StatusBadge
+                                tone="success"
+                                className="text-[10px]"
+                              >
+                                Settlement
+                              </StatusBadge>
+                            ) : isLent ? (
+                              <StatusBadge
+                                tone="warning"
+                                className="text-[10px]"
+                              >
+                                Lent
+                              </StatusBadge>
+                            ) : (
+                              <StatusBadge
+                                tone={isSettled ? "success" : "warning"}
+                                className="text-[10px]"
+                              >
+                                {isSettled ? "Settled" : "Pending"}
+                              </StatusBadge>
                             )}
                           </div>
 
-                          <div className="text-right shrink-0">
-                            <div className="text-xs sm:text-sm font-bold font-mono text-[#ffb787]">
-                              +{formatINR(shareAmount)}
-                            </div>
-                            <div className="text-[10px] text-[#90929d]">
-                              Due Share
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-
-                  {pendingItems.length > 0 && (
-                    <div className="p-3.5 rounded-2xl bg-[#1a1c22] border border-[#262830] flex items-center justify-between text-xs">
-                      <span className="text-[#c4c6cf] font-medium">
-                        Total Pending Unsettled Dues ({pendingItems.length}{" "}
-                        items):
-                      </span>
-                      <span className="font-mono font-bold text-sm text-[#ffb787]">
-                        {formatINR(pendingSum)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* VIEW 2: ALL TRANSACTION HISTORY */}
-              {viewFilter === "all" && (
-                <div className="space-y-2.5">
-                  {personTransactions.length === 0 ? (
-                    <div className="p-8 rounded-2xl bg-[#111216] border border-[#23252c] text-center text-xs text-[#90929d]">
-                      No transaction history found with this friend.
-                    </div>
-                  ) : (
-                    personTransactions.map((tx) => {
-                      const isSettlement =
-                        tx.type === "settlement_received" ||
-                        tx.type === "settlement_paid";
-                      const isUserPayer =
-                        !tx.paidByPersonId || tx.paidByPersonId === "user";
-                      const split = tx.splits?.find(
-                        (s) => s.personId === selectedPerson.id,
-                      );
-                      const isSettled = split ? split.isSettled : true;
-
-                      return (
-                        <div
-                          key={tx.id}
-                          className="p-3.5 rounded-2xl bg-[#111216] border border-[#23252c] flex items-center justify-between gap-3"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-xs sm:text-sm text-[#e2e2e7]">
-                                {tx.title}
-                              </span>
-                              {isSettlement ? (
-                                <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#15241b] text-[#a8dab5] border border-[#22382a]">
-                                  Settlement
-                                </span>
-                              ) : (
-                                <span
-                                  className={`text-[10px] font-medium px-2 py-0.5 rounded-full border ${
-                                    isSettled
-                                      ? "bg-[#15241b] text-[#a8dab5] border-[#22382a]"
-                                      : "bg-[#2a1f17] text-[#ffb787] border-[#422e1e]"
-                                  }`}
-                                >
-                                  {isSettled ? "Settled" : "Pending Due"}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#90929d]">
-                              <span>{formatDate(tx.date)}</span>
-                              <span>•</span>
-                              <span>
-                                {isSettlement
-                                  ? `Settlement: ${formatINR(tx.amount)}`
-                                  : `Total Bill: ${formatINR(tx.amount)} (${
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#9b9ea9]">
+                            <span>{formatDate(tx.date)}</span>
+                            <span>·</span>
+                            <span>
+                              {isSettlement
+                                ? `Repayment ${formatINR(tx.amount)}`
+                                : isLent
+                                  ? `Lent ${formatINR(tx.amount)}`
+                                  : `Bill ${formatINR(tx.amount)} (${
                                       isUserPayer
                                         ? "You paid"
                                         : `${selectedPerson.name} paid`
                                     })`}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="text-right shrink-0">
-                            <div
-                              className={`text-xs sm:text-sm font-bold font-mono ${
-                                isSettlement
-                                  ? "text-[#a8dab5]"
-                                  : isSettled
-                                    ? "text-[#90929d]"
-                                    : "text-[#ffb787]"
-                              }`}
-                            >
-                              {split
-                                ? formatINR(split.amount)
-                                : formatINR(tx.amount)}
-                            </div>
-                            <div className="text-[10px] text-[#90929d]">
-                              {isSettlement
-                                ? "Settled"
-                                : isSettled
-                                  ? "Cleared"
-                                  : "Unpaid"}
-                            </div>
+                            </span>
                           </div>
                         </div>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
 
-            {/* Modal Footer */}
-            <div className="p-4 border-t border-[#23252c] flex items-center justify-end">
-              <button
-                type="button"
-                onClick={() => setSelectedPersonId(null)}
-                className="px-5 py-2 rounded-full bg-[#1a1c22] hover:bg-[#262830] text-xs font-medium text-[#c4c6cf] transition-colors"
-              >
-                Close
-              </button>
-            </div>
+                        <div className="text-right shrink-0">
+                          <div
+                            className={`text-xs sm:text-sm font-bold font-mono ${
+                              isSettlement
+                                ? "text-[#a8dab5]"
+                                : isSettled && !isLent
+                                  ? "text-[#9b9ea9]"
+                                  : "text-[#ffb787]"
+                            }`}
+                          >
+                            {split
+                              ? formatINR(split.amount)
+                              : formatINR(tx.amount)}
+                          </div>
+                          <div className="text-[10px] text-[#9b9ea9]">
+                            {isSettlement
+                              ? "Settled"
+                              : isSettled
+                                ? "Cleared"
+                                : "Unpaid"}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </BottomSheet>
     </div>
   );
 }

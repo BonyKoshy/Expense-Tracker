@@ -1,6 +1,5 @@
-import { useState } from "react";
+import { useState, useId } from "react";
 import {
-  X,
   Plus,
   CreditCard,
   Landmark,
@@ -9,10 +8,13 @@ import {
   Edit2,
   Archive,
   Trash2,
+  AlertCircle,
 } from "lucide-react";
 import type { Account, AccountType } from "@/types";
 import { db, safeDeleteAccount } from "@/db";
 import { formatINR } from "@/utils/formatters";
+import { BottomSheet } from "@/components/ui/BottomSheet";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 
 interface ManageAccountsModalProps {
   isOpen: boolean;
@@ -40,8 +42,7 @@ export function ManageAccountsModal({
   const [isArchived, setIsArchived] = useState(false);
   const [isDefault, setIsDefault] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  if (!isOpen) return null;
+  const formIdPrefix = useId();
 
   const startEdit = (acc: Account) => {
     setEditingId(acc.id);
@@ -164,50 +165,71 @@ export function ManageAccountsModal({
     const creditLimit = creditLimitStr ? parseFloat(creditLimitStr) : undefined;
 
     try {
-      if (editingId) {
-        await db.accounts.update(editingId, {
-          name: name.trim(),
-          type,
-          balance,
-          creditLimit,
-          billingCycleDay: parseInt(billingCycleDay) || undefined,
-          paymentDueDay: parseInt(paymentDueDay) || undefined,
-          institution: institution.trim() || undefined,
-          accountNumber: accountNumber.trim() || undefined,
-          color,
-          isArchived,
-          isDefault,
-          updatedAt: new Date().toISOString(),
-        });
-        if (onSuccess) onSuccess(`Account "${name}" updated.`);
-      } else {
-        const newAccount: Account = {
-          id: `acc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          name: name.trim(),
-          type,
-          balance,
-          creditLimit,
-          billingCycleDay: parseInt(billingCycleDay) || undefined,
-          paymentDueDay: parseInt(paymentDueDay) || undefined,
-          currency: "INR",
-          color,
-          icon:
-            type === "credit_card"
-              ? "CreditCard"
-              : type === "cash"
-                ? "Banknote"
-                : type === "wallet"
-                  ? "Wallet"
-                  : "Landmark",
-          isArchived: false,
-          isDefault,
-          institution: institution.trim() || undefined,
-          accountNumber: accountNumber.trim() || undefined,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        await db.accounts.add(newAccount);
-        if (onSuccess) onSuccess(`New account "${name}" created.`);
+      const nowIso = new Date().toISOString();
+      const effectiveDefault =
+        type !== "credit_card" && type !== "investment" ? isDefault : false;
+
+      await db.transaction("rw", db.accounts, async () => {
+        if (effectiveDefault) {
+          await db.accounts.toCollection().modify((acc) => {
+            if (acc.id !== editingId && acc.isDefault) {
+              acc.isDefault = false;
+              acc.updatedAt = nowIso;
+            }
+          });
+        }
+
+        if (editingId) {
+          await db.accounts.update(editingId, {
+            name: name.trim(),
+            type,
+            balance,
+            creditLimit,
+            billingCycleDay: parseInt(billingCycleDay) || undefined,
+            paymentDueDay: parseInt(paymentDueDay) || undefined,
+            institution: institution.trim() || undefined,
+            accountNumber: accountNumber.trim() || undefined,
+            color,
+            isArchived,
+            isDefault: effectiveDefault,
+            updatedAt: nowIso,
+          });
+        } else {
+          const newAccount: Account = {
+            id: `acc_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            name: name.trim(),
+            type,
+            balance,
+            creditLimit,
+            billingCycleDay: parseInt(billingCycleDay) || undefined,
+            paymentDueDay: parseInt(paymentDueDay) || undefined,
+            currency: "INR",
+            color,
+            icon:
+              type === "credit_card"
+                ? "CreditCard"
+                : type === "cash"
+                  ? "Banknote"
+                  : type === "wallet"
+                    ? "Wallet"
+                    : "Landmark",
+            isArchived: false,
+            isDefault: effectiveDefault,
+            institution: institution.trim() || undefined,
+            accountNumber: accountNumber.trim() || undefined,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          await db.accounts.add(newAccount);
+        }
+      });
+
+      if (onSuccess) {
+        onSuccess(
+          editingId
+            ? `Account "${name.trim()}" updated.`
+            : `New account "${name.trim()}" created.`,
+        );
       }
       resetForm();
     } catch (err: unknown) {
@@ -217,296 +239,351 @@ export function ManageAccountsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="bg-[#16171c] border border-[#23252c] rounded-t-[28px] sm:rounded-[28px] w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 sm:zoom-in-95 duration-150">
-        <div className="w-10 h-1 rounded-full bg-[#23252c] mx-auto mt-3 mb-1 shrink-0 sm:hidden" />
-
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#23252c] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-2xl bg-[#1a1c22] text-[#a8c7fa] border border-[#262830]">
-              <Landmark className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-[#e2e2e7] m-0">
-                Accounts &amp; Cards
-              </h2>
-              <p className="text-xs text-[#90929d] mt-0.5">
-                Bank balances, limits, and settlement sources
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="h-9 w-9 rounded-full flex items-center justify-center text-[#c4c6cf] hover:text-[#e2e2e7] hover:bg-[#1a1c22] transition-colors"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        <div className="p-5 overflow-y-auto space-y-5">
-          {/* Form */}
-          <form
-            onSubmit={handleSave}
-            className="bg-[#111216] border border-[#23252c] rounded-[24px] p-4 sm:p-5 space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#a8c7fa]">
-                {editingId ? "Edit Account" : "Add New Account"}
-              </span>
-              {editingId && (
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const acc = accounts.find((a) => a.id === editingId);
-                      if (acc) handleDelete(acc);
-                    }}
-                    className="text-xs text-[#f2b8b5] hover:text-[#ffb4ab] flex items-center gap-1 transition-colors"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Delete</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={resetForm}
-                    className="text-xs text-[#90929d] hover:text-[#e2e2e7]"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {error && (
-              <div className="p-2.5 rounded-xl bg-[#2b1b1d] border border-[#48282b] text-[#f2b8b5] text-xs">
-                {error}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                  Account Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Salary, Cash..."
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                  Account Type
-                </label>
-                <select
-                  value={type}
-                  onChange={(e) => setType(e.target.value as AccountType)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                >
-                  <option value="bank">Bank Account</option>
-                  <option value="credit_card">Credit Card (Liability)</option>
-                  <option value="wallet">Digital Wallet</option>
-                  <option value="cash">Cash</option>
-                  <option value="investment">Investment</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                  {type === "credit_card"
-                    ? "Current Liability (₹)"
-                    : "Balance (₹)"}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  placeholder="0.00"
-                  value={balanceStr}
-                  onChange={(e) => setBalanceStr(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] font-mono focus:outline-none min-h-[46px]"
-                />
-              </div>
-
-              {type === "credit_card" && (
-                <div>
-                  <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                    Credit Limit (₹)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    placeholder="50,000"
-                    value={creditLimitStr}
-                    onChange={(e) => setCreditLimitStr(e.target.value)}
-                    className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] font-mono focus:outline-none min-h-[46px]"
-                  />
-                </div>
-              )}
-
-              {type === "credit_card" && (
-                <>
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Statement Day (1-31)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="31"
-                      value={billingCycleDay}
-                      onChange={(e) => setBillingCycleDay(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Payment Due Day (1-31)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      max="31"
-                      value={paymentDueDay}
-                      onChange={(e) => setPaymentDueDay(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    />
-                  </div>
-                </>
-              )}
-
-              <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                  Institution
-                </label>
-                <input
-                  type="text"
-                  placeholder="HDFC, SBI..."
-                  value={institution}
-                  onChange={(e) => setInstitution(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                  Last 4 Digits
-                </label>
-                <input
-                  type="text"
-                  placeholder="1234"
-                  value={accountNumber}
-                  onChange={(e) => setAccountNumber(e.target.value)}
-                  className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-2">
-              <label className="flex items-center gap-2 cursor-pointer text-xs text-[#c4c6cf]">
-                <input
-                  type="checkbox"
-                  checked={isDefault}
-                  onChange={(e) => setIsDefault(e.target.checked)}
-                  className="rounded border-[#23252c] text-[#a8c7fa] bg-[#111216]"
-                />
-                <span>Set as primary default</span>
-              </label>
-
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Accounts & Cards"
+      subtitle="Bank balances, limits, and settlement sources"
+      icon={<Landmark className="h-5 w-5" />}
+      maxWidthClass="max-w-2xl"
+    >
+      {/* Form */}
+      <form
+        onSubmit={handleSave}
+        className="bg-[#121318] rounded-[24px] p-4 space-y-3.5"
+      >
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold text-[#a8c7fa]">
+            {editingId ? "Edit Account" : "Add New Account"}
+          </span>
+          {editingId && (
+            <div className="flex items-center gap-2">
               <button
-                type="submit"
-                className="px-5 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#003062] text-xs font-semibold flex items-center gap-1.5 transition-colors"
+                type="button"
+                onClick={() => {
+                  const acc = accounts.find((a) => a.id === editingId);
+                  if (acc) handleDelete(acc);
+                }}
+                className="min-h-[36px] px-2.5 rounded-full text-xs text-[#f2b8b5] hover:bg-[#2d191b] flex items-center gap-1 transition-colors"
               >
-                <Plus className="h-4 w-4" />
-                <span>{editingId ? "Update" : "Save"}</span>
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete</span>
+              </button>
+              <button
+                type="button"
+                onClick={resetForm}
+                className="min-h-[36px] px-2.5 rounded-full text-xs text-[#9b9ea9] hover:text-[#e4e5ea]"
+              >
+                Cancel
               </button>
             </div>
-          </form>
+          )}
+        </div>
 
-          {/* Accounts List */}
-          <div className="space-y-2">
-            <h3 className="text-xs font-semibold text-[#90929d] mb-2">
-              Configured Accounts ({accounts.length})
-            </h3>
-            {accounts.map((acc) => (
-              <div
-                key={acc.id}
-                className="p-3 rounded-2xl bg-[#111216] border border-[#23252c] flex items-center justify-between hover:bg-[#1a1c22]/40 transition-colors"
+        {error && (
+          <div
+            role="alert"
+            className="p-3 rounded-2xl bg-[#2d191b] border border-[#52272c] text-[#f2b8b5] text-xs flex items-center gap-2"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor={`${formIdPrefix}-name`}
+              className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+            >
+              Account Name
+            </label>
+            <input
+              id={`${formIdPrefix}-name`}
+              type="text"
+              required
+              placeholder="Salary, Cash..."
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor={`${formIdPrefix}-type`}
+              className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+            >
+              Account Type
+            </label>
+            <select
+              id={`${formIdPrefix}-type`}
+              value={type}
+              onChange={(e) => setType(e.target.value as AccountType)}
+              className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+            >
+              <option value="bank">Bank Account</option>
+              <option value="credit_card">Credit Card (Liability)</option>
+              <option value="wallet">Digital Wallet</option>
+              <option value="cash">Cash</option>
+              <option value="investment">Investment</option>
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor={`${formIdPrefix}-bal`}
+              className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+            >
+              {type === "credit_card" ? "Current Liability (₹)" : "Balance (₹)"}
+            </label>
+            <input
+              id={`${formIdPrefix}-bal`}
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              placeholder="0.00"
+              value={balanceStr}
+              onChange={(e) => setBalanceStr(e.target.value)}
+              className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] font-mono focus:outline-none"
+            />
+          </div>
+
+          {type === "credit_card" && (
+            <div>
+              <label
+                htmlFor={`${formIdPrefix}-limit`}
+                className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
               >
-                <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-xl bg-[#1a1c22] text-[#a8c7fa]">
-                    {acc.type === "credit_card" ? (
-                      <CreditCard className="h-4 w-4" />
-                    ) : acc.type === "cash" ? (
-                      <Banknote className="h-4 w-4" />
-                    ) : acc.type === "wallet" ? (
-                      <Wallet className="h-4 w-4" />
-                    ) : (
-                      <Landmark className="h-4 w-4" />
-                    )}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-[#e2e2e7]">
-                        {acc.name}
-                      </span>
-                      {acc.isDefault && (
-                        <span className="text-[10px] px-2 py-0.2 rounded-full bg-[#1a2536] text-[#d3e3fd]">
-                          Default
-                        </span>
-                      )}
-                      {acc.isArchived && (
-                        <span className="text-[10px] px-2 py-0.2 rounded-full bg-[#1a1c22] text-[#90929d]">
-                          Archived
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-[#90929d]">
-                      {acc.institution || acc.type} • Balance:{" "}
-                      {formatINR(acc.balance)}
-                    </div>
-                  </div>
-                </div>
+                Credit Limit (₹)
+              </label>
+              <input
+                id={`${formIdPrefix}-limit`}
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                placeholder="50000"
+                value={creditLimitStr}
+                onChange={(e) => setCreditLimitStr(e.target.value)}
+                className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] font-mono focus:outline-none"
+              />
+            </div>
+          )}
 
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => startEdit(acc)}
-                    className="p-1.5 text-[#90929d] hover:text-[#e2e2e7] rounded-full hover:bg-[#1a1c22] transition-colors"
-                    title="Edit account"
-                  >
-                    <Edit2 className="h-4 w-4" />
-                  </button>
+          {type === "credit_card" && (
+            <>
+              <div>
+                <label
+                  htmlFor={`${formIdPrefix}-stmt`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Statement Day (1-31)
+                </label>
+                <input
+                  id={`${formIdPrefix}-stmt`}
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max="31"
+                  value={billingCycleDay}
+                  onChange={(e) => setBillingCycleDay(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`${formIdPrefix}-due`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Payment Due Day (1-31)
+                </label>
+                <input
+                  id={`${formIdPrefix}-due`}
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  max="31"
+                  value={paymentDueDay}
+                  onChange={(e) => setPaymentDueDay(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                />
+              </div>
+            </>
+          )}
+
+          <div>
+            <label
+              htmlFor={`${formIdPrefix}-inst`}
+              className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+            >
+              Institution
+            </label>
+            <input
+              id={`${formIdPrefix}-inst`}
+              type="text"
+              placeholder="HDFC, SBI..."
+              value={institution}
+              onChange={(e) => setInstitution(e.target.value)}
+              className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor={`${formIdPrefix}-num`}
+              className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+            >
+              Last 4 Digits
+            </label>
+            <input
+              id={`${formIdPrefix}-num`}
+              type="text"
+              placeholder="1234"
+              value={accountNumber}
+              onChange={(e) => setAccountNumber(e.target.value)}
+              className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] font-mono focus:outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          {type !== "credit_card" && type !== "investment" ? (
+            <label className="flex items-center gap-2.5 cursor-pointer text-xs text-[#c4c7d0] min-h-[44px]">
+              <input
+                type="checkbox"
+                checked={isDefault}
+                onChange={(e) => setIsDefault(e.target.checked)}
+                className="h-4 w-4 rounded border-[#252730] text-[#a8c7fa] bg-[#17181e]"
+              />
+              <span>Set as primary account (Available to Spend)</span>
+            </label>
+          ) : (
+            <span className="text-[11px] text-[#9b9ea9]">
+              Primary account applies to bank, cash &amp; wallet accounts
+            </span>
+          )}
+
+          <button
+            type="submit"
+            className="min-h-[44px] px-5 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] text-xs font-semibold flex items-center gap-1.5 transition-colors active:scale-95"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{editingId ? "Update Account" : "Save Account"}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Accounts List */}
+      <div className="space-y-2">
+        <h3 className="text-xs font-semibold text-[#9b9ea9]">
+          Configured Accounts ({accounts.length})
+        </h3>
+        {accounts.map((acc) => (
+          <div
+            key={acc.id}
+            className="p-3 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 hover:bg-[#1e2028]/50 transition-colors"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-10 w-10 rounded-xl bg-[#1e2028] text-[#a8c7fa] flex items-center justify-center shrink-0">
+                {acc.type === "credit_card" ? (
+                  <CreditCard className="h-4 w-4" />
+                ) : acc.type === "cash" ? (
+                  <Banknote className="h-4 w-4" />
+                ) : acc.type === "wallet" ? (
+                  <Wallet className="h-4 w-4" />
+                ) : (
+                  <Landmark className="h-4 w-4" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-sm font-semibold text-[#e4e5ea] truncate">
+                    {acc.name}
+                  </span>
+                  {acc.isDefault && (
+                    <StatusBadge tone="primary" className="text-[10px]">
+                      Primary
+                    </StatusBadge>
+                  )}
+                  {acc.isArchived && (
+                    <StatusBadge tone="neutral" className="text-[10px]">
+                      Archived
+                    </StatusBadge>
+                  )}
+                </div>
+                <div className="text-[11px] text-[#9b9ea9] font-mono truncate">
+                  {acc.institution || acc.type} · {formatINR(acc.balance)}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center shrink-0">
+              {!acc.isDefault &&
+                !acc.isArchived &&
+                acc.type !== "credit_card" &&
+                acc.type !== "investment" && (
                   <button
                     type="button"
                     onClick={async () => {
-                      await db.accounts.update(acc.id, {
-                        isArchived: !acc.isArchived,
+                      const nowIso = new Date().toISOString();
+                      await db.transaction("rw", db.accounts, async () => {
+                        await db.accounts.toCollection().modify((item) => {
+                          item.isDefault = item.id === acc.id;
+                          item.updatedAt = nowIso;
+                        });
                       });
+                      if (editingId === acc.id) setIsDefault(true);
+                      if (onSuccess) {
+                        onSuccess(
+                          `"${acc.name}" set as primary account for Available to Spend.`,
+                        );
+                      }
                     }}
-                    className="p-1.5 text-[#90929d] hover:text-[#e2e2e7] rounded-full hover:bg-[#1a1c22] transition-colors"
-                    title={acc.isArchived ? "Unarchive" : "Archive"}
+                    className="min-h-[44px] px-3 rounded-full text-xs font-medium text-[#a8c7fa] hover:bg-[#1a2536] transition-colors"
+                    title={`Set ${acc.name} as primary account`}
                   >
-                    <Archive className="h-4 w-4" />
+                    Set Primary
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(acc)}
-                    className="p-1.5 text-[#90929d] hover:text-[#f2b8b5] rounded-full hover:bg-[#1a1c22] transition-colors"
-                    title="Delete account"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
+                )}
+              <button
+                type="button"
+                onClick={() => startEdit(acc)}
+                className="h-11 w-11 rounded-full flex items-center justify-center text-[#9b9ea9] hover:text-[#e4e5ea] hover:bg-[#1e2028] transition-colors"
+                title={`Edit ${acc.name}`}
+                aria-label={`Edit ${acc.name}`}
+              >
+                <Edit2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await db.accounts.update(acc.id, {
+                    isArchived: !acc.isArchived,
+                  });
+                }}
+                className="h-11 w-11 rounded-full flex items-center justify-center text-[#9b9ea9] hover:text-[#e4e5ea] hover:bg-[#1e2028] transition-colors"
+                title={acc.isArchived ? "Unarchive" : "Archive"}
+                aria-label={
+                  acc.isArchived
+                    ? `Unarchive ${acc.name}`
+                    : `Archive ${acc.name}`
+                }
+              >
+                <Archive className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDelete(acc)}
+                className="h-11 w-11 rounded-full flex items-center justify-center text-[#9b9ea9] hover:text-[#f2b8b5] hover:bg-[#2d191b] transition-colors"
+                title={`Delete ${acc.name}`}
+                aria-label={`Delete ${acc.name}`}
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </div>
           </div>
-        </div>
+        ))}
       </div>
-    </div>
+    </BottomSheet>
   );
 }

@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { X, Plus, Users, UserPlus, Edit2, Trash2 } from "lucide-react";
+import { useState, useId } from "react";
+import { Plus, Users, UserPlus, Edit2, Trash2, AlertCircle } from "lucide-react";
 import type { Person, Group } from "@/types";
 import { db, safeDeletePerson } from "@/db";
 import { formatINR } from "@/utils/formatters";
+import { BottomSheet } from "@/components/ui/BottomSheet";
+import { StatusBadge } from "@/components/ui/StatusBadge";
 
 interface ManagePeopleGroupsModalProps {
   isOpen: boolean;
@@ -38,8 +40,7 @@ export function ManagePeopleGroupsModal({
   const [groupMemberIds, setGroupMemberIds] = useState<string[]>([]);
 
   const [error, setError] = useState<string | null>(null);
-
-  if (!isOpen) return null;
+  const idPrefix = useId();
 
   const startEditPerson = (p: Person) => {
     setEditingPersonId(p.id);
@@ -194,380 +195,400 @@ export function ManagePeopleGroupsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="bg-[#16171c] border border-[#23252c] rounded-t-[28px] sm:rounded-[28px] w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden animate-in slide-in-from-bottom-6 sm:zoom-in-95 duration-150">
-        <div className="w-10 h-1 rounded-full bg-[#23252c] mx-auto mt-3 mb-1 shrink-0 sm:hidden" />
-
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#23252c] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-2xl bg-[#1a1c22] text-[#a8c7fa] border border-[#262830]">
-              <Users className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-[#e2e2e7] m-0">
-                Friends &amp; Groups
-              </h2>
-              <p className="text-xs text-[#90929d] mt-0.5">
-                Friends, UPI IDs, and GPay group memberships
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="h-9 w-9 rounded-full flex items-center justify-center text-[#c4c6cf] hover:text-[#e2e2e7] hover:bg-[#1a1c22] transition-colors"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-
-        {/* M3 Segmented Navigation Chips */}
-        <div className="px-5 pt-3 pb-2 border-b border-[#23252c] flex gap-2 shrink-0">
+    <BottomSheet
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Friends & Groups"
+      subtitle="UPI handles, balances, and split groups"
+      icon={<Users className="h-5 w-5" />}
+      maxWidthClass="max-w-2xl"
+      subHeader={
+        <div
+          className="px-4 sm:px-5 pt-2.5 pb-2.5 border-b border-[#252730] flex gap-2 shrink-0"
+          role="tablist"
+          aria-label="Friends or Groups"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeSubTab === "people"}
             onClick={() => setActiveSubTab("people")}
-            className={`px-4 py-1.5 text-xs font-medium rounded-full transition-all ${
+            className={`min-h-[40px] px-4 text-xs font-semibold rounded-full transition-colors ${
               activeSubTab === "people"
                 ? "bg-[#1a2536] text-[#d3e3fd]"
-                : "bg-[#1a1c22] text-[#90929d] hover:text-[#e2e2e7]"
+                : "bg-[#1e2028] text-[#9b9ea9] hover:text-[#e4e5ea]"
             }`}
           >
             Friends ({people.length})
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeSubTab === "groups"}
             onClick={() => setActiveSubTab("groups")}
-            className={`px-4 py-1.5 text-xs font-medium rounded-full transition-all ${
+            className={`min-h-[40px] px-4 text-xs font-semibold rounded-full transition-colors ${
               activeSubTab === "groups"
                 ? "bg-[#1a2536] text-[#d3e3fd]"
-                : "bg-[#1a1c22] text-[#90929d] hover:text-[#e2e2e7]"
+                : "bg-[#1e2028] text-[#9b9ea9] hover:text-[#e4e5ea]"
             }`}
           >
             Groups ({groups.length})
           </button>
         </div>
+      }
+    >
+      {error && (
+        <div
+          role="alert"
+          className="p-3 rounded-2xl bg-[#2d191b] border border-[#52272c] text-[#f2b8b5] text-xs flex items-center gap-2"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
-        {/* Content */}
-        <div className="p-5 overflow-y-auto space-y-4">
-          {error && (
-            <div className="p-2.5 rounded-xl bg-[#2b1b1d] border border-[#48282b] text-[#f2b8b5] text-xs">
-              {error}
+      {activeSubTab === "people" && (
+        <>
+          <form
+            onSubmit={handleSavePerson}
+            className="bg-[#121318] rounded-[24px] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#a8c7fa]">
+                {editingPersonId ? "Edit Friend" : "Add New Friend"}
+              </span>
+              {editingPersonId && (
+                <button
+                  type="button"
+                  onClick={resetPersonForm}
+                  className="min-h-[36px] px-2 text-xs text-[#9b9ea9] hover:text-[#e4e5ea]"
+                >
+                  Cancel Edit
+                </button>
+              )}
             </div>
-          )}
 
-          {activeSubTab === "people" && (
-            <>
-              {/* Add / Edit Person Form */}
-              <form
-                onSubmit={handleSavePerson}
-                className="bg-[#111216] border border-[#23252c] rounded-[24px] p-4 sm:p-5 space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#a8c7fa]">
-                    {editingPersonId ? "Edit Friend" : "Add New Friend"}
-                  </span>
-                  {editingPersonId && (
-                    <button
-                      type="button"
-                      onClick={resetPersonForm}
-                      className="text-xs text-[#90929d] hover:text-[#e2e2e7]"
-                    >
-                      Cancel Edit
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Friend Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Name"
-                      value={personName}
-                      onChange={(e) => setPersonName(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Avatar Emoji
-                    </label>
-                    <select
-                      value={personAvatar}
-                      onChange={(e) => setPersonAvatar(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    >
-                      <option value="👤">👤 Person</option>
-                      <option value="👨‍💼">👨‍💼 Office</option>
-                      <option value="👩‍💻">👩‍💻 Tech / Flat</option>
-                      <option value="👨‍🎓">👨‍🎓 Roommate</option>
-                      <option value="🤝">🤝 Friend</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      UPI ID (for GPay settlement)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="name@upi"
-                      value={personUpi}
-                      onChange={(e) => setPersonUpi(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] font-mono focus:outline-none min-h-[46px]"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Phone Number
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="+91..."
-                      value={personPhone}
-                      onChange={(e) => setPersonPhone(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Notes
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Notes"
-                      value={personNotes}
-                      onChange={(e) => setPersonNotes(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="submit"
-                    className="px-6 py-2.5 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#003062] text-xs sm:text-sm font-semibold flex items-center gap-2 transition-colors min-h-[44px]"
-                  >
-                    <UserPlus className="h-4 w-4" />
-                    <span>{editingPersonId ? "Update" : "Add Friend"}</span>
-                  </button>
-                </div>
-              </form>
-
-              {/* People List */}
-              <div className="space-y-2">
-                {people.map((p) => (
-                  <div
-                    key={p.id}
-                    className="p-3 rounded-2xl bg-[#111216] border border-[#23252c] flex items-center justify-between hover:bg-[#1a1c22]/40 transition-colors"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="h-9 w-9 rounded-full bg-[#1a1c22] flex items-center justify-center text-lg">
-                        {p.avatar || "👤"}
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm font-semibold text-[#e2e2e7]">
-                            {p.name}
-                          </span>
-                          {p.upiId && (
-                            <span className="text-[10px] font-mono text-[#a8c7fa]">
-                              {p.upiId}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-[#90929d]">
-                          Balance:{" "}
-                          <span
-                            className={
-                              p.netBalance > 0
-                                ? "text-[#ffb77c] font-semibold"
-                                : p.netBalance < 0
-                                  ? "text-[#f2b8b5] font-semibold"
-                                  : "text-[#90929d]"
-                            }
-                          >
-                            {p.netBalance > 0
-                              ? `Owes you ${formatINR(p.netBalance)}`
-                              : p.netBalance < 0
-                                ? `You owe ${formatINR(Math.abs(p.netBalance))}`
-                                : "Settled (₹0)"}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => startEditPerson(p)}
-                        className="p-1.5 text-[#90929d] hover:text-[#e2e2e7] rounded-full hover:bg-[#1a1c22]"
-                        title="Edit person"
-                      >
-                        <Edit2 className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={() => handleDeletePerson(p)}
-                        className="p-1.5 text-[#90929d] hover:text-[#f2b8b5] rounded-full hover:bg-[#1a1c22]"
-                        title="Delete person"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-pname`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Friend Name
+                </label>
+                <input
+                  id={`${idPrefix}-pname`}
+                  type="text"
+                  required
+                  placeholder="Name"
+                  value={personName}
+                  onChange={(e) => setPersonName(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
+                />
               </div>
-            </>
-          )}
 
-          {activeSubTab === "groups" && (
-            <>
-              {/* Add / Edit Group Form */}
-              <form
-                onSubmit={handleSaveGroup}
-                className="bg-[#111216] border border-[#23252c] rounded-[24px] p-4 sm:p-5 space-y-3"
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-pavatar`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Avatar Icon
+                </label>
+                <select
+                  id={`${idPrefix}-pavatar`}
+                  value={personAvatar}
+                  onChange={(e) => setPersonAvatar(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                >
+                  <option value="👤">👤 Person</option>
+                  <option value="👨‍💼">👨‍💼 Office</option>
+                  <option value="👩‍💻">👩‍💻 Tech / Flat</option>
+                  <option value="👨‍🎓">👨‍🎓 Roommate</option>
+                  <option value="🤝">🤝 Friend</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-pupi`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  UPI ID (for GPay)
+                </label>
+                <input
+                  id={`${idPrefix}-pupi`}
+                  type="text"
+                  placeholder="name@upi"
+                  value={personUpi}
+                  onChange={(e) => setPersonUpi(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] font-mono placeholder-[#9b9ea9] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-pphone`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Phone Number
+                </label>
+                <input
+                  id={`${idPrefix}-pphone`}
+                  type="tel"
+                  placeholder="+91..."
+                  value={personPhone}
+                  onChange={(e) => setPersonPhone(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor={`${idPrefix}-pnotes`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Notes
+                </label>
+                <input
+                  id={`${idPrefix}-pnotes`}
+                  type="text"
+                  placeholder="PG room, office..."
+                  value={personNotes}
+                  onChange={(e) => setPersonNotes(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="pt-1 flex justify-end">
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] text-xs font-semibold flex items-center gap-2 transition-colors active:scale-95"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#a8c7fa]">
-                    {editingGroupId ? "Edit Group" : "Create GPay Group"}
-                  </span>
-                  {editingGroupId && (
-                    <button
-                      type="button"
-                      onClick={resetGroupForm}
-                      className="text-xs text-[#90929d] hover:text-[#e2e2e7]"
-                    >
-                      Cancel Edit
-                    </button>
-                  )}
-                </div>
+                <UserPlus className="h-4 w-4" />
+                <span>{editingPersonId ? "Update Friend" : "Add Friend"}</span>
+              </button>
+            </div>
+          </form>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Group Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="Group name"
-                      value={groupName}
-                      onChange={(e) => setGroupName(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    />
+          <div className="space-y-2">
+            {people.map((p) => (
+              <div
+                key={p.id}
+                className="p-3 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 hover:bg-[#1e2028]/50 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="h-10 w-10 rounded-2xl bg-[#1e2028] flex items-center justify-center text-lg shrink-0">
+                    {p.avatar || "👤"}
                   </div>
-
-                  <div>
-                    <label className="text-xs sm:text-sm font-medium text-[#c4c6cf] block mb-1.5">
-                      Description
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Description"
-                      value={groupDesc}
-                      onChange={(e) => setGroupDesc(e.target.value)}
-                      className="w-full bg-[#111216] border border-[#23252c] focus:border-[#a8c7fa] rounded-2xl px-4 py-3 text-sm text-[#e2e2e7] focus:outline-none min-h-[46px]"
-                    />
-                  </div>
-                </div>
-
-                {/* Member selection chips */}
-                <div>
-                  <label className="text-xs font-medium text-[#c4c6cf] block mb-1.5">
-                    Select Members
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {people.map((p) => {
-                      const isIncluded = groupMemberIds.includes(p.id);
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onClick={() => {
-                            if (isIncluded) {
-                              setGroupMemberIds(
-                                groupMemberIds.filter((id) => id !== p.id),
-                              );
-                            } else {
-                              setGroupMemberIds([...groupMemberIds, p.id]);
-                            }
-                          }}
-                          className={`px-3 py-1 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                            isIncluded
-                              ? "bg-[#1a2536] text-[#d3e3fd]"
-                              : "bg-[#1a1c22] text-[#90929d] hover:text-[#e2e2e7]"
-                          }`}
-                        >
-                          <span>{p.avatar || "👤"}</span>
-                          <span>{p.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="submit"
-                    className="px-5 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#003062] text-xs font-semibold flex items-center gap-1.5 transition-colors"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>{editingGroupId ? "Update" : "Save"}</span>
-                  </button>
-                </div>
-              </form>
-
-              {/* Groups List */}
-              <div className="space-y-2">
-                {groups.map((g) => (
-                  <div
-                    key={g.id}
-                    className="p-3 rounded-2xl bg-[#111216] border border-[#23252c] flex items-center justify-between hover:bg-[#1a1c22]/40 transition-colors"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-[#e2e2e7]">
-                          {g.name}
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-semibold text-[#e4e5ea] truncate">
+                        {p.name}
+                      </span>
+                      {p.upiId && (
+                        <span className="text-[11px] font-mono text-[#a8c7fa] truncate">
+                          {p.upiId}
                         </span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#1a1c22] text-[#90929d]">
-                          {g.memberIds.length} members
-                        </span>
-                      </div>
-                      {g.description && (
-                        <p className="text-xs text-[#90929d] mt-0.5">
-                          {g.description}
-                        </p>
                       )}
                     </div>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => startEditGroup(g)}
-                        className="p-1.5 text-[#90929d] hover:text-[#e2e2e7] rounded-full hover:bg-[#1a1c22]"
-                        title="Edit group"
+                    <div className="text-xs text-[#9b9ea9] mt-0.5">
+                      <span
+                        className={`font-mono ${
+                          p.netBalance > 0
+                            ? "text-[#ffb787] font-semibold"
+                            : p.netBalance < 0
+                              ? "text-[#f2b8b5] font-semibold"
+                              : "text-[#9b9ea9]"
+                        }`}
                       >
-                        <Edit2 className="h-4 w-4" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteGroup(g)}
-                        className="p-1.5 text-[#90929d] hover:text-[#f2b8b5] rounded-full hover:bg-[#1a1c22]"
-                        title="Delete group"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                        {p.netBalance > 0
+                          ? `Owes you ${formatINR(p.netBalance)}`
+                          : p.netBalance < 0
+                            ? `You owe ${formatINR(Math.abs(p.netBalance))}`
+                            : "Settled (₹0)"}
+                      </span>
                     </div>
                   </div>
-                ))}
+                </div>
+
+                <div className="flex items-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEditPerson(p)}
+                    className="h-11 w-11 rounded-full flex items-center justify-center text-[#9b9ea9] hover:text-[#e4e5ea] hover:bg-[#1e2028]"
+                    title={`Edit ${p.name}`}
+                    aria-label={`Edit ${p.name}`}
+                  >
+                    <Edit2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePerson(p)}
+                    className="h-11 w-11 rounded-full flex items-center justify-center text-[#9b9ea9] hover:text-[#f2b8b5] hover:bg-[#2d191b]"
+                    title={`Delete ${p.name}`}
+                    aria-label={`Delete ${p.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {activeSubTab === "groups" && (
+        <>
+          <form
+            onSubmit={handleSaveGroup}
+            className="bg-[#121318] rounded-[24px] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#a8c7fa]">
+                {editingGroupId ? "Edit Group" : "Create Split Group"}
+              </span>
+              {editingGroupId && (
+                <button
+                  type="button"
+                  onClick={resetGroupForm}
+                  className="min-h-[36px] px-2 text-xs text-[#9b9ea9] hover:text-[#e4e5ea]"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-gname`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Group Name
+                </label>
+                <input
+                  id={`${idPrefix}-gname`}
+                  type="text"
+                  required
+                  placeholder="PG 514, Goa Trip..."
+                  value={groupName}
+                  onChange={(e) => setGroupName(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-gdesc`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Description
+                </label>
+                <input
+                  id={`${idPrefix}-gdesc`}
+                  type="text"
+                  placeholder="Optional description"
+                  value={groupDesc}
+                  onChange={(e) => setGroupDesc(e.target.value)}
+                  className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] placeholder-[#9b9ea9] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <span className="text-xs font-medium text-[#c4c7d0] block mb-2">
+                Select Members
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {people.map((p) => {
+                  const isIncluded = groupMemberIds.includes(p.id);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      aria-pressed={isIncluded}
+                      onClick={() => {
+                        if (isIncluded) {
+                          setGroupMemberIds(
+                            groupMemberIds.filter((id) => id !== p.id),
+                          );
+                        } else {
+                          setGroupMemberIds([...groupMemberIds, p.id]);
+                        }
+                      }}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-full text-xs font-medium transition-colors flex items-center gap-1.5 ${
+                        isIncluded
+                          ? "bg-[#1a2536] text-[#d3e3fd] border border-[#2b3f5e]"
+                          : "bg-[#17181e] text-[#9b9ea9] hover:text-[#e4e5ea] border border-[#252730]"
+                      }`}
+                    >
+                      <span>{p.avatar || "👤"}</span>
+                      <span>{p.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-1 flex justify-end">
+              <button
+                type="submit"
+                className="min-h-[44px] px-5 py-2 rounded-full bg-[#a8c7fa] hover:bg-[#b8d4ff] text-[#062e6f] text-xs font-semibold flex items-center gap-1.5 transition-colors active:scale-95"
+              >
+                <Plus className="h-4 w-4" />
+                <span>{editingGroupId ? "Update Group" : "Save Group"}</span>
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            {groups.map((g) => (
+              <div
+                key={g.id}
+                className="p-3 rounded-2xl bg-[#121318] flex items-center justify-between gap-2 hover:bg-[#1e2028]/50 transition-colors"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-[#e4e5ea] truncate">
+                      {g.name}
+                    </span>
+                    <StatusBadge tone="neutral" className="text-[10px] font-mono">
+                      {g.memberIds.length} members
+                    </StatusBadge>
+                  </div>
+                  {g.description && (
+                    <p className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                      {g.description}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => startEditGroup(g)}
+                    className="h-11 w-11 rounded-full flex items-center justify-center text-[#9b9ea9] hover:text-[#e4e5ea] hover:bg-[#1e2028]"
+                    title={`Edit ${g.name}`}
+                    aria-label={`Edit ${g.name}`}
+                  >
+                    <Edit2 className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteGroup(g)}
+                    className="h-11 w-11 rounded-full flex items-center justify-center text-[#9b9ea9] hover:text-[#f2b8b5] hover:bg-[#2d191b]"
+                    title={`Delete ${g.name}`}
+                    aria-label={`Delete ${g.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </BottomSheet>
   );
 }

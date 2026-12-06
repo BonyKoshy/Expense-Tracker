@@ -1,33 +1,47 @@
 import { useMemo } from "react";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import { PieChart as PieChartIcon } from "lucide-react";
 import type { Transaction, Category } from "@/types";
 import { formatINR } from "@/utils/formatters";
+import { toLocalDateKey } from "@/utils/budgetCycle";
+import { SurfaceCard } from "../ui/SurfaceCard";
+import { EmptyState } from "../ui/EmptyState";
+import { StatusBadge } from "../ui/StatusBadge";
 
 interface AnalyticsViewProps {
   transactions: Transaction[];
   categories: Category[];
 }
 
-// Android 17 / Material You Minimalist Pastel Palette (Tone 80 / Low Glare)
-const ANDROID_17_PASTEL_PALETTE = [
-  "#f3b791", // Soft Pastel Peach (Food)
-  "#a8dab5", // Soft Pastel Sage (Groceries)
-  "#d0bcff", // Soft Pastel Lavender (Housing/Rent)
-  "#9fd3e6", // Soft Pastel Ice Cyan (Transport)
-  "#eedc96", // Soft Pastel Buttercup (Shopping)
-  "#e2b6e8", // Soft Pastel Orchid (Entertainment)
-  "#f2b8b5", // Soft Pastel Coral (Debt/EMIs)
-  "#a8c7fa", // Soft Pastel Sky (Financial Services)
-  "#a1e5c0", // Soft Pastel Mint (Investments)
-  "#bec6dc", // Soft Pastel Slate (General)
+// Material You Minimalist Pastel Palette (Low Glare on Dark Surfaces)
+const M3_PASTEL_PALETTE = [
+  "#f3b791",
+  "#a8dab5",
+  "#d0bcff",
+  "#9fd3e6",
+  "#eedc96",
+  "#e2b6e8",
+  "#f2b8b5",
+  "#a8c7fa",
+  "#a1e5c0",
+  "#bec6dc",
 ];
 
 export function AnalyticsView({
   transactions,
   categories,
 }: AnalyticsViewProps) {
-  // 1. Spending by Category (using personalExpenseAmount to avoid inflating personal expense with friend shares!)
-  const categorySpendingData = useMemo(() => {
+  const { currentMonthKey, currentMonthLabel } = useMemo(() => {
+    const now = new Date();
+    const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const label = now.toLocaleDateString("en-US", {
+      month: "long",
+      year: "numeric",
+    });
+    return { currentMonthKey: key, currentMonthLabel: label };
+  }, []);
+
+  const { categorySpendingData, totalSpend } = useMemo(() => {
     const map = new Map<string, number>();
 
     for (const tx of transactions) {
@@ -36,6 +50,13 @@ export function AnalyticsView({
         tx.categoryId &&
         tx.personalExpenseAmount > 0
       ) {
+        if (tx.isRecurring && tx.categoryId === "cat_investments") {
+          continue;
+        }
+        const txDateKey = toLocalDateKey(tx.date);
+        if (!txDateKey || txDateKey.slice(0, 7) !== currentMonthKey) {
+          continue;
+        }
         map.set(
           tx.categoryId,
           (map.get(tx.categoryId) || 0) + tx.personalExpenseAmount,
@@ -43,38 +64,59 @@ export function AnalyticsView({
       }
     }
 
-    return Array.from(map.entries())
+    let total = 0;
+    const rows = Array.from(map.entries())
       .map(([catId, amount], index) => {
         const cat = categories.find((c) => c.id === catId);
+        const rounded = Math.round(amount * 100) / 100;
+        total += rounded;
         return {
+          id: catId,
           name: cat?.name || "Other",
-          amount: Math.round(amount * 100) / 100,
+          amount: rounded,
           color:
             cat?.color ||
-            ANDROID_17_PASTEL_PALETTE[index % ANDROID_17_PASTEL_PALETTE.length],
+            M3_PASTEL_PALETTE[index % M3_PASTEL_PALETTE.length],
         };
       })
       .sort((a, b) => b.amount - a.amount);
-  }, [transactions, categories]);
+
+    return { categorySpendingData: rows, totalSpend: total };
+  }, [transactions, categories, currentMonthKey]);
 
   return (
-    <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 flex flex-col">
-      <div className="mb-4">
-        <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-          Personal Spend by Category
-        </h3>
-        <p className="text-xs text-[#90929d] mt-0.5">
-          Your personal share allocated per expense category
-        </p>
+    <SurfaceCard className="p-4 sm:p-5 space-y-4">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm sm:text-base font-semibold text-[#e4e5ea] m-0">
+              Personal Spend by Category
+            </h3>
+            <StatusBadge tone="primary" className="text-[10px]">
+              {currentMonthLabel}
+            </StatusBadge>
+          </div>
+          <p className="text-xs text-[#9b9ea9] mt-0.5">
+            Your personal share across categories this month
+          </p>
+        </div>
+        {totalSpend > 0 && (
+          <span className="font-mono text-xs sm:text-sm font-semibold text-[#a8c7fa] shrink-0">
+            {formatINR(totalSpend)}
+          </span>
+        )}
       </div>
 
       {categorySpendingData.length === 0 ? (
-        <div className="flex-1 flex items-center justify-center text-xs text-[#90929d] min-h-[220px]">
-          No expense transactions recorded yet
-        </div>
+        <EmptyState
+          icon={<PieChartIcon className="h-6 w-6" />}
+          title={`No Expenses in ${currentMonthLabel}`}
+          description="Record a personal or shared expense this month to see your category spending breakdown."
+          tone="neutral"
+        />
       ) : (
-        <div className="flex flex-col sm:flex-row items-center gap-4">
-          <div className="h-56 w-full sm:w-1/2">
+        <div className="flex flex-col sm:flex-row items-center gap-5">
+          <div className="h-52 sm:h-56 w-full sm:w-56 shrink-0">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
@@ -84,11 +126,12 @@ export function AnalyticsView({
                   cx="50%"
                   cy="50%"
                   innerRadius={52}
-                  outerRadius={80}
+                  outerRadius={82}
                   paddingAngle={3}
+                  stroke="none"
                 >
-                  {categorySpendingData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
+                  {categorySpendingData.map((entry) => (
+                    <Cell key={entry.id} fill={entry.color} />
                   ))}
                 </Pie>
                 <Tooltip
@@ -98,14 +141,18 @@ export function AnalyticsView({
                         name: string;
                         amount: number;
                       };
+                      const sharePct =
+                        totalSpend > 0
+                          ? Math.round((item.amount / totalSpend) * 100)
+                          : 0;
                       return (
-                        <div className="bg-[#111216] border border-[#23252c] rounded-2xl p-2.5 text-xs shadow-xl">
-                          <span className="font-medium text-[#e2e2e7]">
-                            {item.name}:
-                          </span>{" "}
-                          <span className="font-mono text-[#a8c7fa] font-semibold">
+                        <div className="bg-[#121318] border border-[#252730] rounded-2xl px-3 py-2 text-xs shadow-xl">
+                          <div className="font-medium text-[#e4e5ea]">
+                            {item.name} ({sharePct}%)
+                          </div>
+                          <div className="font-mono text-[#a8c7fa] font-semibold mt-0.5">
                             {formatINR(item.amount)}
-                          </span>
+                          </div>
                         </div>
                       );
                     }
@@ -116,28 +163,40 @@ export function AnalyticsView({
             </ResponsiveContainer>
           </div>
 
-          {/* Legend List */}
-          <div className="w-full sm:w-1/2 space-y-2">
-            {categorySpendingData.slice(0, 6).map((entry, idx) => (
-              <div
-                key={idx}
-                className="flex items-center justify-between text-xs"
-              >
-                <div className="flex items-center gap-2 truncate">
-                  <div
-                    className="h-2 w-2 rounded-full shrink-0"
-                    style={{ backgroundColor: entry.color }}
-                  />
-                  <span className="text-[#90929d] truncate">{entry.name}</span>
+          {/* Readable Mobile Legend List */}
+          <div className="w-full flex-1 space-y-2.5 min-w-0">
+            {categorySpendingData.slice(0, 6).map((entry) => {
+              const pct =
+                totalSpend > 0
+                  ? Math.round((entry.amount / totalSpend) * 100)
+                  : 0;
+              return (
+                <div
+                  key={entry.id}
+                  className="flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: entry.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[#c4c7d0] truncate">
+                      {entry.name}
+                    </span>
+                    <span className="text-[11px] font-mono text-[#9b9ea9] shrink-0">
+                      {pct}%
+                    </span>
+                  </div>
+                  <span className="font-mono text-[#e4e5ea] font-medium shrink-0">
+                    {formatINR(entry.amount)}
+                  </span>
                 </div>
-                <span className="font-mono text-[#e2e2e7] font-medium">
-                  {formatINR(entry.amount)}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
-    </div>
+    </SurfaceCard>
   );
 }

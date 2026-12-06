@@ -84,6 +84,19 @@ export async function ensureSeeded(
         await database.transactions.bulkAdd(INITIAL_TRANSACTIONS);
       },
     );
+  } else {
+    // Ensure newly introduced default categories exist for existing users
+    const hasMobileRecharge = await database.categories.get(
+      "cat_mobile_recharge",
+    );
+    if (!hasMobileRecharge) {
+      const mobileCat = INITIAL_CATEGORIES.find(
+        (c) => c.id === "cat_mobile_recharge",
+      );
+      if (mobileCat) {
+        await database.categories.put(mobileCat);
+      }
+    }
   }
 }
 

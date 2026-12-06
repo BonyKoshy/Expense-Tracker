@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   CreditCard,
   Building2,
@@ -13,6 +13,10 @@ import {
   Coffee,
   Sparkles,
   Users,
+  RefreshCw,
+  SlidersHorizontal,
+  Check,
+  CheckCircle2,
 } from "lucide-react";
 import type {
   Account,
@@ -24,6 +28,16 @@ import type {
   AvailableToSpendBreakdown,
 } from "@/types";
 import { formatINR } from "@/utils/formatters";
+import {
+  type BudgetCycle,
+  formatCycleShortDate,
+  getCyclePaceStats,
+  getDefaultCalendarCycle,
+  toLocalDateKey,
+} from "@/utils/budgetCycle";
+import { SurfaceCard } from "@/components/ui/SurfaceCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { EmptyState } from "@/components/ui/EmptyState";
 
 interface BudgetViewProps {
   accounts: Account[];
@@ -34,6 +48,9 @@ interface BudgetViewProps {
   people?: Person[];
   breakdown?: AvailableToSpendBreakdown;
   overallMonthlyBudget?: number;
+  budgetCycle?: BudgetCycle;
+  onRefreshBudgetCycle?: () => void;
+  onResetBudgetCycle?: () => void;
   onOpenAccounts: () => void;
   onOpenRecurring: () => void;
   onOpenSettings?: () => void;
@@ -48,23 +65,105 @@ export function BudgetView({
   people = [],
   breakdown,
   overallMonthlyBudget = 25000,
+  budgetCycle,
+  onRefreshBudgetCycle,
+  onResetBudgetCycle,
   onOpenAccounts,
   onOpenRecurring,
   onOpenSettings,
 }: BudgetViewProps) {
-  // Discover registered Tea subcategory
+  const [visibleCategoryIds, setVisibleCategoryIds] = useState<string[] | null>(
+    () => {
+      try {
+        const raw = localStorage.getItem("fintrack_budget_visible_categories");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : null;
+      } catch {
+        return null;
+      }
+    },
+  );
+  const [isCustomizingCategories, setIsCustomizingCategories] = useState(false);
+
+  const expenseCategories = useMemo(
+    () => categories.filter((c) => c.type === "expense"),
+    [categories],
+  );
+
+  const displayedCategories = useMemo(() => {
+    if (visibleCategoryIds === null) return expenseCategories;
+    const set = new Set(visibleCategoryIds);
+    return expenseCategories.filter((c) => set.has(c.id));
+  }, [expenseCategories, visibleCategoryIds]);
+
+  const updateVisibleCategories = (next: string[] | null) => {
+    setVisibleCategoryIds(next);
+    try {
+      if (next === null) {
+        localStorage.removeItem("fintrack_budget_visible_categories");
+      } else {
+        localStorage.setItem(
+          "fintrack_budget_visible_categories",
+          JSON.stringify(next),
+        );
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleCategoryVisibility = (catId: string) => {
+    const baseIds = visibleCategoryIds ?? expenseCategories.map((c) => c.id);
+    const exists = baseIds.includes(catId);
+    const next = exists
+      ? baseIds.filter((id) => id !== catId)
+      : [...baseIds, catId];
+    if (next.length === expenseCategories.length) {
+      updateVisibleCategories(null);
+    } else {
+      updateVisibleCategories(next);
+    }
+  };
+
   const teaSubcategory = useMemo(() => {
     return subcategories.find(
       (s) => s.id === "sub_tea" || s.name.toLowerCase().includes("tea"),
     );
   }, [subcategories]);
 
-  // Current month key for cycle calculations
   const now = new Date();
   const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const activeCycle = useMemo(
+    () => budgetCycle ?? getDefaultCalendarCycle(now),
+    [budgetCycle, currentMonthKey],
+  );
 
-  // Current month personal spending by category & subcategory
-  const currentMonthSpending = useMemo(() => {
+  const [selectedCategoryMonth, setSelectedCategoryMonth] =
+    useState<string>("current");
+
+  const availableCategoryMonths = useMemo(() => {
+    const keys = new Set<string>();
+    keys.add(currentMonthKey);
+    for (const tx of transactions) {
+      const k = toLocalDateKey(tx.date);
+      if (k && k.length >= 7) {
+        keys.add(k.slice(0, 7));
+      }
+    }
+    return Array.from(keys)
+      .sort((a, b) => b.localeCompare(a))
+      .map((key) => {
+        const [y, m] = key.split("-").map(Number);
+        const label = new Date(y, m - 1, 1).toLocaleDateString("en-US", {
+          month: "long",
+          year: "numeric",
+        });
+        return { key, label };
+      });
+  }, [transactions, currentMonthKey]);
+
+  const aggregateSpending = (dateMatches: (txDateKey: string) => boolean) => {
     const map = new Map<string, number>();
     const subMap = new Map<string, number>();
 
@@ -77,11 +176,12 @@ export function BudgetView({
         (tx.type === "expense" || tx.type === "shared_expense") &&
         tx.personalExpenseAmount > 0
       ) {
-        const txDate = new Date(tx.date);
-        const txKey = `${txDate.getFullYear()}-${String(txDate.getMonth() + 1).padStart(2, "0")}`;
+        if (tx.isRecurring && tx.categoryId === "cat_investments") {
+          continue;
+        }
+        const txDateKey = toLocalDateKey(tx.date);
 
-        // Include current month or latest month from transactions
-        if (txKey === currentMonthKey || txKey === "2026-11") {
+        if (txDateKey && dateMatches(txDateKey)) {
           totalMonthSpend += tx.personalExpenseAmount;
           if (tx.categoryId) {
             map.set(
@@ -96,7 +196,6 @@ export function BudgetView({
             );
           }
 
-          // Check for Tea subcategory (sub_tea, title/notes/tags containing tea or chai)
           const titleLower = tx.title.toLowerCase();
           const notesLower = (tx.notes || "").toLowerCase();
           const isTea =
@@ -116,18 +215,46 @@ export function BudgetView({
     }
 
     return { map, subMap, totalMonthSpend, teaSpend, teaCount };
-  }, [transactions, teaSubcategory, currentMonthKey]);
+  };
 
-  // Days left in month & Daily possible spend allowance
+  const currentMonthSpending = useMemo(
+    () =>
+      aggregateSpending(
+        (txDateKey) =>
+          txDateKey >= activeCycle.startDate &&
+          txDateKey <= activeCycle.endDate,
+      ),
+    [transactions, teaSubcategory, activeCycle.startDate, activeCycle.endDate],
+  );
+
+  const categoryViewSpending = useMemo(() => {
+    if (selectedCategoryMonth === "current") {
+      return currentMonthSpending;
+    }
+    return aggregateSpending(
+      (txDateKey) => txDateKey.slice(0, 7) === selectedCategoryMonth,
+    );
+  }, [
+    selectedCategoryMonth,
+    currentMonthSpending,
+    transactions,
+    teaSubcategory,
+  ]);
+
+  const isViewingPastCategoryMonth = selectedCategoryMonth !== "current";
+  const selectedCategoryMonthDays = useMemo(() => {
+    if (!isViewingPastCategoryMonth) {
+      return getCyclePaceStats(activeCycle, new Date()).daysPassed;
+    }
+    const [y, m] = selectedCategoryMonth.split("-").map(Number);
+    return new Date(y, m, 0).getDate();
+  }, [isViewingPastCategoryMonth, selectedCategoryMonth, activeCycle]);
+
   const monthPace = useMemo(() => {
-    const year = now.getFullYear();
-    const month = now.getMonth();
-    const monthName = now.toLocaleDateString("en-US", { month: "long" });
-    const totalDays = new Date(year, month + 1, 0).getDate();
-    const currentDay = now.getDate();
-    // Days remaining in the month including today:
-    const daysLeft = Math.max(1, totalDays - currentDay + 1);
-    const daysPassed = Math.max(1, currentDay);
+    const { daysLeft, daysPassed, totalDays } = getCyclePaceStats(
+      activeCycle,
+      new Date(),
+    );
 
     const totalSpent = currentMonthSpending.totalMonthSpend;
     const remaining = overallMonthlyBudget - totalSpent;
@@ -135,18 +262,15 @@ export function BudgetView({
     const burnRate = totalSpent / daysPassed;
 
     return {
-      monthName,
       totalDays,
-      currentDay,
       daysLeft,
       daysPassed,
       remaining,
       dailyAllowance,
       burnRate,
     };
-  }, [currentMonthSpending.totalMonthSpend, overallMonthlyBudget, now]);
+  }, [currentMonthSpending.totalMonthSpend, overallMonthlyBudget, activeCycle]);
 
-  // Account grouping
   const liquidAccounts = accounts.filter(
     (a) =>
       !a.isArchived &&
@@ -172,7 +296,6 @@ export function BudgetView({
     0,
   );
 
-  // Filter commitments active for current month only (excludes future months)
   const totalRecurring = recurringCommitments
     .filter(
       (c) =>
@@ -184,7 +307,6 @@ export function BudgetView({
     )
     .reduce((sum, c) => sum + c.amount, 0);
 
-  // Split balances (Receivables vs Owed)
   const { totalReceivables, totalPayables } = useMemo(() => {
     if (breakdown) {
       return {
@@ -203,6 +325,17 @@ export function BudgetView({
   }, [breakdown, people]);
 
   const netSplitBalance = totalReceivables - totalPayables;
+
+  const overallPct = Math.min(
+    100,
+    Math.round(
+      (currentMonthSpending.totalMonthSpend / (overallMonthlyBudget || 1)) *
+        100,
+    ),
+  );
+  const isOverallOver =
+    currentMonthSpending.totalMonthSpend > overallMonthlyBudget;
+  const isOverallApproaching = !isOverallOver && overallPct >= 80;
 
   const getAccountIcon = (iconName: string) => {
     switch (iconName) {
@@ -224,233 +357,276 @@ export function BudgetView({
   };
 
   return (
-    <div className="space-y-5 max-w-5xl mx-auto pb-6">
-      {/* 1. Monthly Budget & Spending Health Overview */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 space-y-4 shadow-sm">
+    <div className="space-y-4 sm:space-y-5 pb-4">
+      {/* 1. Monthly Budget & Cycle Health */}
+      <SurfaceCard className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-[#e2e2e7] m-0">
-              Monthly Budget &amp; Commitments
-            </h2>
-            <p className="text-xs text-[#90929d] mt-0.5">
-              Tracks personal consumption versus reserved obligations
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-[#e4e5ea] m-0">
+                Monthly Budget
+              </h2>
+              <StatusBadge tone="primary" className="font-mono">
+                {formatCycleShortDate(activeCycle.startDate)} –{" "}
+                {formatCycleShortDate(activeCycle.endDate)}
+              </StatusBadge>
+            </div>
+            <p className="text-xs text-[#9b9ea9] mt-1">
+              Personal consumption versus reserved obligations
+              {activeCycle.isCustom && onResetBudgetCycle && (
+                <>
+                  {" · "}
+                  <button
+                    type="button"
+                    onClick={onResetBudgetCycle}
+                    className="text-[#a8c7fa] hover:underline font-medium inline-flex items-center min-h-[44px] px-1"
+                  >
+                    Reset to 1st
+                  </button>
+                </>
+              )}
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onRefreshBudgetCycle && (
+              <button
+                type="button"
+                onClick={onRefreshBudgetCycle}
+                title="Start a new budget cycle from today (salary arrived)"
+                aria-label="Refresh budget cycle from today"
+                className="h-11 w-11 rounded-full bg-[#1a2536] hover:bg-[#223147] text-[#a8c7fa] border border-[#2b3f5e] transition-colors flex items-center justify-center active:scale-95 shrink-0"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenRecurring}
-              className="px-3.5 py-1.5 rounded-full bg-[#1a1c22] hover:bg-[#202228] text-[#d3e3fd] text-xs font-medium border border-[#262830] transition-colors flex items-center gap-1.5"
+              className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-[#e4e5ea] text-xs font-medium transition-colors flex items-center gap-1.5 active:scale-95"
             >
-              <Plus className="h-3.5 w-3.5 text-[#a8c7fa]" />
-              <span>Add Commitment</span>
+              <Plus className="h-4 w-4 text-[#a8c7fa]" />
+              <span>Commitment</span>
             </button>
             <button
               type="button"
               onClick={onOpenAccounts}
-              className="px-3.5 py-1.5 rounded-full bg-[#1a1c22] hover:bg-[#202228] text-[#d3e3fd] text-xs font-medium border border-[#262830] transition-colors flex items-center gap-1.5"
+              className="min-h-[44px] px-3.5 py-2 rounded-full bg-[#1e2028] hover:bg-[#262934] text-[#e4e5ea] text-xs font-medium transition-colors flex items-center gap-1.5 active:scale-95"
             >
-              <Wallet className="h-3.5 w-3.5 text-[#a8c7fa]" />
+              <Wallet className="h-4 w-4 text-[#a8c7fa]" />
               <span>Accounts</span>
             </button>
           </div>
         </div>
 
-        {/* 6 Balanced Metric Summary Cards (2x3 on mobile, 3x2 on tablet, 6x1 on desktop) */}
+        {/* 6 Metric Summary Tiles */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
           {/* 1. Daily Spend Allowance */}
-          <div className="bg-[#1a2536] border border-[#2e405b] rounded-2xl p-3.5 flex flex-col justify-between shadow-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-[#a8c7fa] flex items-center gap-1">
-                <Sparkles className="h-3 w-3 text-[#a8c7fa]" />
-                Daily Allowance
+          <div className="bg-[#1a2536] border border-[#2b3f5e] rounded-2xl p-3 flex flex-col justify-between min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-[11px] font-semibold text-[#a8c7fa] flex items-center gap-1 min-w-0 leading-tight">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Daily Pace</span>
               </span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#111216] text-[#d3e3fd] font-mono border border-[#283a54]">
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#121318] text-[#d3e3fd] font-mono whitespace-nowrap shrink-0">
                 {monthPace.daysLeft}d left
               </span>
             </div>
-            <div className="text-lg sm:text-xl font-bold font-mono text-[#d3e3fd] mt-1">
+            <div className="text-base sm:text-lg font-bold font-mono text-[#d3e3fd] mt-1.5 truncate">
               {formatINR(monthPace.dailyAllowance)}
-              <span className="text-xs font-normal text-[#90929d]"> /d</span>
+              <span className="text-[11px] font-normal text-[#9b9ea9]"> /d</span>
             </div>
-            <div className="text-[10px] text-[#90929d] mt-1 truncate">
+            <div className="text-[11px] text-[#c4c7d0] mt-0.5 truncate">
               {monthPace.remaining > 0
                 ? `${formatINR(monthPace.remaining)} left`
-                : "Budget limit reached"}
+                : "Limit reached"}
             </div>
           </div>
 
           {/* 2. Personal Spend */}
-          <div className="bg-[#111216] border border-[#1e2026] rounded-2xl p-3.5 flex flex-col justify-between">
-            <div className="text-[11px] text-[#90929d]">
+          <div className="bg-[#121318] rounded-2xl p-3 flex flex-col justify-between min-w-0">
+            <div className="text-[11px] text-[#9b9ea9] truncate">
               Personal Spend
             </div>
-            <div className="text-lg sm:text-xl font-semibold text-[#e2e2e7] font-mono mt-1">
+            <div className="text-base sm:text-lg font-semibold text-[#e4e5ea] font-mono mt-1.5 truncate">
               {formatINR(currentMonthSpending.totalMonthSpend)}
             </div>
-            <div className="text-[10px] text-[#a8dab5] mt-1">
-              Consumption this month
+            <div className="text-[11px] text-[#a8dab5] mt-0.5 truncate">
+              {activeCycle.isCustom ? "This cycle" : "This month"}
             </div>
           </div>
 
-          {/* 3. Reserved Commitments */}
-          <div className="bg-[#111216] border border-[#1e2026] rounded-2xl p-3.5 flex flex-col justify-between">
-            <div className="text-[11px] text-[#90929d]">
+          {/* 3. Commitments */}
+          <div className="bg-[#121318] rounded-2xl p-3 flex flex-col justify-between min-w-0">
+            <div className="text-[11px] text-[#9b9ea9] truncate">
               Commitments
             </div>
-            <div className="text-lg sm:text-xl font-semibold text-[#f2b8b5] font-mono mt-1">
+            <div className="text-base sm:text-lg font-semibold text-[#f2b8b5] font-mono mt-1.5 truncate">
               {formatINR(totalRecurring)}
             </div>
-            <div className="text-[10px] text-[#90929d] mt-1">
-              Rent + EMI + RD
+            <div className="text-[11px] text-[#9b9ea9] mt-0.5 truncate">
+              Rent · EMI · RD
             </div>
           </div>
 
           {/* 4. CC Liability */}
-          <div className="bg-[#111216] border border-[#1e2026] rounded-2xl p-3.5 flex flex-col justify-between">
-            <div className="text-[11px] text-[#90929d]">CC Liability</div>
-            <div className="text-lg sm:text-xl font-semibold text-[#ffb787] font-mono mt-1">
+          <div className="bg-[#121318] rounded-2xl p-3 flex flex-col justify-between min-w-0">
+            <div className="text-[11px] text-[#9b9ea9] truncate">
+              CC Liability
+            </div>
+            <div className="text-base sm:text-lg font-semibold text-[#ffb787] font-mono mt-1.5 truncate">
               {formatINR(totalCCDebt)}
             </div>
-            <div className="text-[10px] text-[#90929d] mt-1">
-              Unbilled CC due
+            <div className="text-[11px] text-[#9b9ea9] mt-0.5 truncate">
+              Unbilled due
             </div>
           </div>
 
-          {/* 5. Net Splits (Receivables - Owed) */}
-          <div className="bg-[#111216] border border-[#1e2026] rounded-2xl p-3.5 flex flex-col justify-between">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#90929d] flex items-center gap-1">
-                <Users className="h-3 w-3 text-[#ffb787]" />
-                Net Splits
+          {/* 5. Net Splits */}
+          <div className="bg-[#121318] rounded-2xl p-3 flex flex-col justify-between min-w-0">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] text-[#9b9ea9] flex items-center gap-1 truncate">
+                <Users className="h-3 w-3 text-[#ffb787] shrink-0" />
+                <span className="truncate">Net Splits</span>
               </span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono border ${
-                netSplitBalance >= 0
-                  ? "bg-[#15241b] text-[#a8dab5] border-[#223a2b]"
-                  : "bg-[#2b1b1d] text-[#f2b8b5] border-[#5c2429]"
-              }`}>
-                {netSplitBalance >= 0 ? "Surplus" : "Debt"}
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium shrink-0 ${
+                  netSplitBalance >= 0
+                    ? "bg-[#14251b] text-[#a8dab5]"
+                    : "bg-[#2d191b] text-[#f2b8b5]"
+                }`}
+              >
+                {netSplitBalance >= 0 ? "Surplus" : "Owe"}
               </span>
             </div>
-            <div className={`text-lg sm:text-xl font-bold font-mono mt-1 ${
-              netSplitBalance >= 0 ? "text-[#a8dab5]" : "text-[#f2b8b5]"
-            }`}>
+            <div
+              className={`text-base sm:text-lg font-bold font-mono mt-1.5 truncate ${
+                netSplitBalance >= 0 ? "text-[#a8dab5]" : "text-[#f2b8b5]"
+              }`}
+            >
               {netSplitBalance >= 0 ? "+" : ""}
               {formatINR(netSplitBalance)}
             </div>
-            <div className="text-[10px] text-[#90929d] mt-1 truncate">
-              +{formatINR(totalReceivables)} | -{formatINR(totalPayables)}
+            <div className="text-[11px] text-[#9b9ea9] mt-0.5 truncate font-mono">
+              +{formatINR(totalReceivables)} · -{formatINR(totalPayables)}
             </div>
           </div>
 
           {/* 6. Active Investments */}
-          <div className="bg-[#111216] border border-[#1e2026] rounded-2xl p-3.5 flex flex-col justify-between">
-            <div className="text-[11px] text-[#90929d]">Investments</div>
-            <div className="text-lg sm:text-xl font-semibold text-[#d0bcff] font-mono mt-1">
+          <div className="bg-[#121318] rounded-2xl p-3 flex flex-col justify-between min-w-0">
+            <div className="text-[11px] text-[#9b9ea9] truncate">
+              Investments
+            </div>
+            <div className="text-base sm:text-lg font-semibold text-[#d0bcff] font-mono mt-1.5 truncate">
               {formatINR(totalInvestments)}
             </div>
-            <div className="text-[10px] text-[#90929d] mt-1">
+            <div className="text-[11px] text-[#9b9ea9] mt-0.5 truncate">
               Recurring Deposits
             </div>
           </div>
         </div>
 
         {/* Overall Monthly Spend Budget Meter */}
-        <div className="bg-[#111216] border border-[#1e2026] rounded-2xl p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[#e2e2e7]">
-              Overall Monthly Budget
+        <div className="bg-[#121318] rounded-2xl p-3.5 sm:p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[#e4e5ea]">
+              Overall Monthly Ceiling
             </span>
             <div className="flex items-center gap-2">
-              <span className="font-mono font-semibold text-[#e2e2e7]">
+              <span className="font-mono font-semibold text-[#e4e5ea]">
                 {formatINR(currentMonthSpending.totalMonthSpend)} /{" "}
                 {formatINR(overallMonthlyBudget)}
               </span>
-              <span
-                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                  currentMonthSpending.totalMonthSpend > overallMonthlyBudget
-                    ? "bg-[#2b1b1d] text-[#f2b8b5]"
-                    : "bg-[#15241b] text-[#a8dab5]"
-                }`}
+              <StatusBadge
+                tone={
+                  isOverallOver
+                    ? "danger"
+                    : isOverallApproaching
+                      ? "warning"
+                      : "success"
+                }
+                icon={
+                  isOverallOver || isOverallApproaching ? (
+                    <AlertTriangle className="h-3 w-3" />
+                  ) : (
+                    <CheckCircle2 className="h-3 w-3" />
+                  )
+                }
               >
-                {Math.min(
-                  100,
-                  Math.round(
-                    (currentMonthSpending.totalMonthSpend /
-                      (overallMonthlyBudget || 1)) *
-                      100,
-                  ),
-                )}
-                %
-              </span>
+                {overallPct}%
+              </StatusBadge>
             </div>
           </div>
 
-          <div className="w-full bg-[#16171c] h-2.5 rounded-full overflow-hidden border border-[#23252c]">
+          <div
+            className="w-full bg-[#1e2028] h-2.5 rounded-full overflow-hidden"
+            role="progressbar"
+            aria-valuenow={overallPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Overall monthly budget usage"
+          >
             <div
               className={`h-full rounded-full transition-all duration-300 ${
-                currentMonthSpending.totalMonthSpend > overallMonthlyBudget
+                isOverallOver
                   ? "bg-[#f2b8b5]"
-                  : "bg-[#a8dab5]"
+                  : isOverallApproaching
+                    ? "bg-[#ffb787]"
+                    : "bg-[#a8dab5]"
               }`}
-              style={{
-                width: `${Math.min(100, (currentMonthSpending.totalMonthSpend / (overallMonthlyBudget || 1)) * 100)}%`,
-              }}
+              style={{ width: `${overallPct}%` }}
             />
           </div>
 
-          {/* Daily Pace & Remaining Budget Split */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pt-1 border-t border-[#1e2026] text-xs">
-            <div className="flex items-center gap-1.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pt-1 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[#a8c7fa] font-bold font-mono text-sm">
-                {formatINR(monthPace.dailyAllowance)} / day
+                {formatINR(monthPace.dailyAllowance)}/day
               </span>
-              <span className="text-[#90929d]">
-                possible to spend across remaining{" "}
-                <strong className="text-[#e2e2e7]">
+              <span className="text-[#9b9ea9]">
+                across remaining{" "}
+                <strong className="text-[#e4e5ea]">
                   {monthPace.daysLeft} days
                 </strong>
               </span>
             </div>
 
-            <div className="flex items-center gap-2 text-[11px] text-[#90929d]">
-              <span>
-                {currentMonthSpending.totalMonthSpend > overallMonthlyBudget
-                  ? `Over ceiling by ${formatINR(currentMonthSpending.totalMonthSpend - overallMonthlyBudget)}`
-                  : `${formatINR(monthPace.remaining)} remaining this month`}
+            <div className="flex items-center gap-2 text-xs text-[#9b9ea9]">
+              <span className="font-mono">
+                {isOverallOver
+                  ? `Over by ${formatINR(currentMonthSpending.totalMonthSpend - overallMonthlyBudget)}`
+                  : `${formatINR(monthPace.remaining)} left`}
               </span>
               {onOpenSettings && (
                 <>
-                  <span>•</span>
+                  <span>·</span>
                   <button
                     type="button"
                     onClick={onOpenSettings}
-                    className="text-[#a8c7fa] hover:text-[#b8d4ff] transition-colors font-medium underline underline-offset-2"
+                    className="text-[#a8c7fa] hover:underline font-medium min-h-[44px] px-1.5 inline-flex items-center"
                   >
-                    Settings
+                    Edit Limit
                   </button>
                 </>
               )}
             </div>
           </div>
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* 2. Duration-Aware Recurring Commitments Engine */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] overflow-hidden shadow-sm">
-        <div className="px-5 py-4 border-b border-[#23252c] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-xl bg-[#1a2536] text-[#a8c7fa] flex items-center justify-center border border-[#283a54]">
+      {/* 2. Recurring Commitments Engine */}
+      <SurfaceCard className="overflow-hidden">
+        <div className="px-4 sm:px-5 py-4 border-b border-[#252730] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-10 w-10 rounded-2xl bg-[#1a2536] text-[#a8c7fa] flex items-center justify-center shrink-0">
               <Repeat className="h-4 w-4" />
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-[#e2e2e7] m-0">
-                Duration-Aware Recurring Commitments (
-                {recurringCommitments.length})
+            <div className="min-w-0">
+              <h3 className="text-sm sm:text-base font-semibold text-[#e4e5ea] m-0 truncate">
+                Recurring Commitments ({recurringCommitments.length})
               </h3>
-              <p className="text-xs text-[#90929d] mt-0.5">
-                Automatically tracks remaining installments and start/expiration dates
+              <p className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                Tracks EMIs, RDs, and fixed monthly obligations
               </p>
             </div>
           </div>
@@ -458,260 +634,447 @@ export function BudgetView({
           <button
             type="button"
             onClick={onOpenRecurring}
-            className="text-xs text-[#a8c7fa] hover:text-[#b8d4ff] font-medium transition-colors"
+            className="min-h-[44px] px-3.5 rounded-full text-xs text-[#a8c7fa] hover:bg-[#1e2028] font-semibold transition-colors shrink-0"
           >
             Manage
           </button>
         </div>
 
-        <div className="divide-y divide-[#1c1d22] p-2 sm:p-3">
-          {recurringCommitments.map((comm) => {
-            const hasInstallments =
-              comm.totalInstallments && comm.totalInstallments > 0;
-            const paid = comm.paidInstallments || 0;
-            const total = comm.totalInstallments || 1;
-            const progressPct = hasInstallments
-              ? Math.min(100, (paid / total) * 100)
-              : 100;
-            const account = accounts.find((a) => a.id === comm.accountId);
-            const isFuture = comm.startDate && comm.startDate.slice(0, 7) > currentMonthKey;
+        <div className="p-3 sm:p-4 space-y-2.5">
+          {recurringCommitments.length === 0 ? (
+            <EmptyState
+              icon={<Repeat className="h-6 w-6" />}
+              title="No Recurring Commitments"
+              description="Add EMIs, recurring deposits, or rent to reserve them automatically from your available balance."
+              action={
+                <button
+                  type="button"
+                  onClick={onOpenRecurring}
+                  className="min-h-[44px] px-4 py-2 rounded-full bg-[#1a2536] hover:bg-[#223147] text-[#d3e3fd] text-xs font-semibold"
+                >
+                  Add Commitment
+                </button>
+              }
+            />
+          ) : (
+            recurringCommitments.map((comm) => {
+              const hasInstallments =
+                comm.totalInstallments && comm.totalInstallments > 0;
+              const paid = comm.paidInstallments || 0;
+              const total = comm.totalInstallments || 1;
+              const progressPct = hasInstallments
+                ? Math.min(100, (paid / total) * 100)
+                : 100;
+              const account = accounts.find((a) => a.id === comm.accountId);
+              const isFuture =
+                comm.startDate && comm.startDate.slice(0, 7) > currentMonthKey;
 
-            return (
-              <div
-                key={comm.id}
-                className="p-3 sm:p-4 rounded-2xl hover:bg-[#111216]/50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm text-[#e2e2e7]">
-                      {comm.name}
-                    </span>
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#1a2536] text-[#d3e3fd] border border-[#283a54]">
-                      Day {comm.dayOfMonth}
-                    </span>
-                    <span className="text-[10px] uppercase font-mono px-2 py-0.5 rounded-full bg-[#1a1c22] text-[#90929d] border border-[#262830]">
-                      {comm.type.replace("_", " ")}
-                    </span>
-                    {isFuture && (
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#2a1f17] text-[#ffb787] border border-[#422e1e]">
-                        Starts {comm.startDate}
+              return (
+                <div
+                  key={comm.id}
+                  className="p-3.5 rounded-2xl bg-[#121318] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-sm text-[#e4e5ea]">
+                        {comm.name}
                       </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#90929d]">
-                    <span>Account: {account?.name || "Account"}</span>
-                    {comm.toAccountId && (
-                      <>
-                        <span>→</span>
-                        <span className="text-[#a8c7fa] font-medium">
-                          Transfers to {accounts.find((a) => a.id === comm.toAccountId)?.name || "RD"}
-                        </span>
-                      </>
-                    )}
-                    {comm.notes && (
-                      <>
-                        <span>•</span>
-                        <span>{comm.notes}</span>
-                      </>
-                    )}
-                  </div>
-
-                  {/* Installment Progress */}
-                  {hasInstallments && (
-                    <div className="pt-1.5 space-y-1 max-w-xs">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-[#c4c6cf]">
-                          Installment {paid} of {total}
-                        </span>
-                        <span className="text-[#90929d]">
-                          Remaining: {formatINR(comm.remainingAmount || 0)}
-                        </span>
-                      </div>
-                      <div className="w-full bg-[#111216] h-1.5 rounded-full overflow-hidden border border-[#1e2026]">
-                        <div
-                          className="bg-[#a8c7fa] h-full rounded-full transition-all"
-                          style={{ width: `${progressPct}%` }}
-                        />
-                      </div>
+                      <StatusBadge tone="primary" className="text-[10px]">
+                        Day {comm.dayOfMonth}
+                      </StatusBadge>
+                      <StatusBadge tone="neutral" className="text-[10px] uppercase font-mono">
+                        {comm.type.replace("_", " ")}
+                      </StatusBadge>
+                      {isFuture && (
+                        <StatusBadge tone="warning" className="text-[10px]">
+                          Starts {comm.startDate}
+                        </StatusBadge>
+                      )}
                     </div>
-                  )}
-                </div>
 
-                <div className="sm:text-right shrink-0">
-                  <div className="font-mono text-base font-semibold text-[#e2e2e7]">
-                    {formatINR(comm.amount)}
-                    <span className="text-xs text-[#90929d] font-normal">
-                      {" "}
-                      /mo
-                    </span>
-                  </div>
-                  <div className="text-[11px] mt-0.5 flex items-center sm:justify-end gap-1">
-                    {isFuture ? (
-                      <span className="text-[#ffb787]">Upcoming Next Month</span>
-                    ) : (
-                      <span className="text-[#a8dab5] flex items-center gap-1">
-                        <Calendar className="h-3 w-3" />
-                        Active Commitment
-                      </span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-[#9b9ea9]">
+                      <span>{account?.name || "Account"}</span>
+                      {comm.toAccountId && (
+                        <span className="text-[#a8c7fa] font-medium">
+                          →{" "}
+                          {accounts.find((a) => a.id === comm.toAccountId)
+                            ?.name || "RD"}
+                        </span>
+                      )}
+                      {comm.notes && <span>· {comm.notes}</span>}
+                    </div>
+
+                    {hasInstallments && (
+                      <div className="pt-1 space-y-1 max-w-xs">
+                        <div className="flex items-center justify-between text-[11px] text-[#c4c7d0]">
+                          <span>
+                            {paid} of {total} paid
+                          </span>
+                          <span className="font-mono text-[#9b9ea9]">
+                            Left: {formatINR(comm.remainingAmount || 0)}
+                          </span>
+                        </div>
+                        <div className="w-full bg-[#1e2028] h-1.5 rounded-full overflow-hidden">
+                          <div
+                            className="bg-[#a8c7fa] h-full rounded-full transition-all"
+                            style={{ width: `${progressPct}%` }}
+                          />
+                        </div>
+                      </div>
                     )}
                   </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
 
-      {/* 3. Category Budgets & Spending Limits (Redesigned Visual Hierarchy) */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 space-y-4 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 className="text-base font-bold text-[#e2e2e7] m-0">
-              Category Spending Limits &amp; Targets
+                  <div className="sm:text-right shrink-0 flex sm:flex-col items-center sm:items-end justify-between gap-2">
+                    <div className="font-mono text-sm sm:text-base font-semibold text-[#e4e5ea]">
+                      {formatINR(comm.amount)}
+                      <span className="text-xs text-[#9b9ea9] font-normal">
+                        /mo
+                      </span>
+                    </div>
+                    <div className="text-[11px] flex items-center gap-1">
+                      {isFuture ? (
+                        <span className="text-[#ffb787]">Upcoming</span>
+                      ) : (
+                        <span className="text-[#a8dab5] inline-flex items-center gap-1">
+                          <Calendar className="h-3 w-3" />
+                          Active
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </SurfaceCard>
+
+      {/* 3. Category Spending Limits & Monthly History */}
+      <SurfaceCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-[#e4e5ea] m-0">
+              Category Limits &amp; Breakdown
             </h3>
-            <p className="text-xs text-[#90929d] mt-0.5">
-              Category limits defined in Settings • Immediate consumption status
+            <p className="text-xs text-[#9b9ea9] mt-0.5">
+              Compare monthly spending and subcategory habits
             </p>
           </div>
 
-          {onOpenSettings && (
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="text-xs text-[#a8c7fa] hover:text-[#b8d4ff] font-medium transition-colors border border-[#2e405b] bg-[#1a2536] px-3.5 py-1.5 rounded-full shrink-0 flex items-center gap-1.5 self-start sm:self-auto"
-            >
-              <span>Configure in Settings</span>
-            </button>
-          )}
-        </div>
-
-        {/* Featured Tea & Daily Micro-Habits Subcategory Card */}
-        <div className="bg-[#16171c] border border-[#2e221b] rounded-2xl p-4 bg-gradient-to-r from-[#221813] via-[#1a1c22] to-[#16171c] flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 shadow-md">
-          <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-2xl bg-[#2e1d14] text-[#ffb787] border border-[#482d1e] flex items-center justify-center shrink-0">
-              <Coffee className="h-6 w-6" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-base font-bold text-[#e2e2e7]">
-                  Tea &amp; Chai
-                </span>
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#111216] text-[#ffb787] border border-[#3d2c20]">
-                  Subcategory
-                </span>
-                <span className="text-[10px] text-[#90929d]">
-                  under Food &amp; Dining
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Month Selector */}
+            <div className="relative flex items-center">
+              <div
+                className={`min-h-[44px] flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                  isViewingPastCategoryMonth
+                    ? "bg-[#2b1f16] text-[#ffb787] border-[#463122]"
+                    : "bg-[#121318] text-[#d3e3fd] border-[#252730]"
+                }`}
+              >
+                <Calendar className="h-4 w-4 text-[#a8c7fa]" />
+                <span>
+                  {isViewingPastCategoryMonth
+                    ? availableCategoryMonths.find(
+                        (m) => m.key === selectedCategoryMonth,
+                      )?.label || selectedCategoryMonth
+                    : "Current Cycle"}
                 </span>
               </div>
-              <p className="text-xs text-[#90929d] mt-0.5">
-                {currentMonthSpending.teaCount > 0
-                  ? `${currentMonthSpending.teaCount} tea breaks recorded this month • ~${formatINR(currentMonthSpending.teaSpend / monthPace.daysPassed)}/day avg pace`
-                  : "Track your daily tea, chai, and coffee micro-expenses"}
+              <select
+                value={selectedCategoryMonth}
+                onChange={(e) => setSelectedCategoryMonth(e.target.value)}
+                aria-label="Select month for category spending"
+                className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
+              >
+                <option value="current" className="bg-[#17181e] text-[#e4e5ea]">
+                  Current Cycle ({formatCycleShortDate(activeCycle.startDate)} –{" "}
+                  {formatCycleShortDate(activeCycle.endDate)})
+                </option>
+                {availableCategoryMonths.map((m) => (
+                  <option
+                    key={m.key}
+                    value={m.key}
+                    className="bg-[#17181e] text-[#e4e5ea]"
+                  >
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsCustomizingCategories((v) => !v)}
+              className={`min-h-[44px] text-xs font-medium transition-colors border px-3.5 py-2 rounded-full shrink-0 flex items-center gap-1.5 ${
+                isCustomizingCategories || visibleCategoryIds !== null
+                  ? "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]"
+                  : "bg-[#121318] text-[#c4c7d0] hover:text-[#e4e5ea] border-[#252730]"
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4 text-[#a8c7fa]" />
+              <span>
+                {visibleCategoryIds === null
+                  ? "Customize"
+                  : `${displayedCategories.length}/${expenseCategories.length}`}
+              </span>
+            </button>
+
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="min-h-[44px] text-xs text-[#a8c7fa] hover:bg-[#223147] font-semibold transition-colors border border-[#2b3f5e] bg-[#1a2536] px-3.5 py-2 rounded-full shrink-0 flex items-center gap-1.5"
+              >
+                <span>Edit Limits</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Category Visibility Customizer */}
+        {isCustomizingCategories && (
+          <div className="bg-[#121318] rounded-2xl p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#e4e5ea]">
+                Visible Categories
+              </span>
+              <button
+                type="button"
+                onClick={() => updateVisibleCategories(null)}
+                className="min-h-[44px] px-2.5 text-xs text-[#a8c7fa] hover:underline font-medium"
+              >
+                Show All
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {expenseCategories.map((cat) => {
+                const isVisible =
+                  visibleCategoryIds === null ||
+                  visibleCategoryIds.includes(cat.id);
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => toggleCategoryVisibility(cat.id)}
+                    aria-pressed={isVisible}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-full text-xs font-medium border flex items-center gap-1.5 transition-colors ${
+                      isVisible
+                        ? "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]"
+                        : "bg-[#17181e] text-[#9b9ea9] border-[#252730] hover:text-[#e4e5ea]"
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: cat.color,
+                        opacity: isVisible ? 1 : 0.4,
+                      }}
+                    />
+                    <span>{cat.name}</span>
+                    {isVisible && <Check className="h-3.5 w-3.5 text-[#a8c7fa]" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Past Month Summary Banner */}
+        {isViewingPastCategoryMonth && (
+          <div className="bg-[#121318] border border-[#2b3f5e] rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#c4c7d0]">
+              Viewing{" "}
+              <strong className="text-[#e4e5ea]">
+                {
+                  availableCategoryMonths.find(
+                    (m) => m.key === selectedCategoryMonth,
+                  )?.label
+                }
+              </strong>{" "}
+              · Total:{" "}
+              <strong className="font-mono text-[#a8c7fa]">
+                {formatINR(categoryViewSpending.totalMonthSpend)}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedCategoryMonth("current")}
+              className="min-h-[44px] px-2 text-[#a8c7fa] hover:underline font-medium"
+            >
+              Back to Current
+            </button>
+          </div>
+        )}
+
+        {/* Featured Tea & Daily Micro-Habits Subcategory Card */}
+        <div className="bg-[#121318] border border-[#463122]/70 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-10 w-10 rounded-2xl bg-[#2b1f16] text-[#ffb787] flex items-center justify-center shrink-0">
+              <Coffee className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-[#e4e5ea]">
+                  Tea &amp; Chai
+                </span>
+                <StatusBadge tone="warning" className="text-[10px]">
+                  Food Habit
+                </StatusBadge>
+              </div>
+              <p className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+                {categoryViewSpending.teaCount > 0
+                  ? `${categoryViewSpending.teaCount} breaks · ~${formatINR(categoryViewSpending.teaSpend / selectedCategoryMonthDays)}/day`
+                  : "Tracks tea, chai, and coffee micro-expenses"}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-4 sm:text-right self-start sm:self-center">
+          <div className="flex items-center gap-4 shrink-0">
             <div>
-              <div className="text-[10px] uppercase tracking-wider font-semibold text-[#90929d]">
-                Monthly Tea Spend
+              <div className="text-[10px] uppercase tracking-wider font-semibold text-[#9b9ea9]">
+                Monthly Spend
               </div>
-              <div className="text-xl sm:text-2xl font-extrabold font-mono text-[#ffb787]">
-                {formatINR(currentMonthSpending.teaSpend)}
+              <div className="text-lg font-bold font-mono text-[#ffb787]">
+                {formatINR(categoryViewSpending.teaSpend)}
               </div>
             </div>
-            <div className="border-l border-[#262830] pl-4">
-              <div className="text-[10px] uppercase tracking-wider font-semibold text-[#90929d]">
-                Estimated Daily Pace
+            <div className="border-l border-[#252730] pl-4">
+              <div className="text-[10px] uppercase tracking-wider font-semibold text-[#9b9ea9]">
+                Daily Avg
               </div>
-              <div className="text-sm sm:text-base font-bold font-mono text-[#e2e2e7]">
+              <div className="text-sm font-semibold font-mono text-[#e4e5ea]">
                 {formatINR(
-                  currentMonthSpending.teaSpend / monthPace.daysPassed,
+                  categoryViewSpending.teaSpend / selectedCategoryMonthDays,
                 )}
-                <span className="text-xs font-normal text-[#90929d]">
-                  {" "}
-                  /d
-                </span>
+                <span className="text-xs font-normal text-[#9b9ea9]">/d</span>
               </div>
             </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {categories
-            .filter((c) => c.type === "expense")
-            .map((cat) => {
-              const spent = currentMonthSpending.map.get(cat.id) || 0;
+        {/* Category Cards Grid */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {displayedCategories.length === 0 ? (
+            <div className="sm:col-span-2">
+              <EmptyState
+                icon={<SlidersHorizontal className="h-6 w-6" />}
+                title="All Categories Hidden"
+                description="Enable one or more categories in the customizer above to track their monthly progress."
+                action={
+                  <button
+                    type="button"
+                    onClick={() => updateVisibleCategories(null)}
+                    className="min-h-[44px] px-4 py-2 rounded-full bg-[#a8c7fa] text-[#062e6f] text-xs font-semibold"
+                  >
+                    Show All Categories
+                  </button>
+                }
+              />
+            </div>
+          ) : (
+            displayedCategories.map((cat) => {
+              const spent = categoryViewSpending.map.get(cat.id) || 0;
               const limit = cat.monthlyBudget || 0;
               const hasLimit = limit > 0;
               const pct = hasLimit
                 ? Math.min(100, Math.round((spent / limit) * 100))
                 : 0;
               const isOver = hasLimit && spent > limit;
+              const isNear = hasLimit && !isOver && pct >= 80;
               const remainingCat = Math.max(0, limit - spent);
               const catDailyAllowance =
                 hasLimit && remainingCat > 0
                   ? remainingCat / monthPace.daysLeft
                   : 0;
 
+              const catSubItems = subcategories
+                .filter((s) => s.categoryId === cat.id)
+                .map((s) => ({
+                  id: s.id,
+                  name: s.name,
+                  spent: categoryViewSpending.subMap.get(s.id) || 0,
+                }))
+                .filter((s) => s.spent > 0);
+
+              const isFoodCat =
+                cat.id === "cat_food" ||
+                cat.name.toLowerCase().includes("food");
+
+              if (
+                isFoodCat &&
+                categoryViewSpending.teaSpend > 0 &&
+                !catSubItems.some(
+                  (s) =>
+                    s.id === "sub_tea" || s.name.toLowerCase().includes("tea"),
+                )
+              ) {
+                catSubItems.unshift({
+                  id: "sub_tea_inferred",
+                  name: "Tea",
+                  spent: categoryViewSpending.teaSpend,
+                });
+              }
+
               return (
                 <div
                   key={cat.id}
-                  className="bg-[#111216] border border-[#1e2026] hover:border-[#262830] transition-colors rounded-2xl p-4 space-y-3 shadow-sm"
+                  className="bg-[#121318] rounded-2xl p-4 space-y-3 min-w-0"
                 >
-                  {/* Category Title - Big & Bold Header */}
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <span
-                        className="w-3 h-3 rounded-full shrink-0 shadow-sm"
+                        className="w-3 h-3 rounded-full shrink-0"
                         style={{ backgroundColor: cat.color }}
+                        aria-hidden="true"
                       />
-                      <h4 className="text-base sm:text-lg font-bold text-[#e2e2e7] tracking-tight m-0">
+                      <h4 className="text-sm sm:text-base font-semibold text-[#e4e5ea] m-0 truncate">
                         {cat.name}
                       </h4>
                     </div>
 
                     {hasLimit && (
-                      <span
-                        className={`text-xs font-semibold font-mono px-2.5 py-0.5 rounded-full ${
-                          isOver
-                            ? "bg-[#2b1b1d] text-[#f2b8b5] border border-[#5c2429]"
-                            : pct > 80
-                              ? "bg-[#2a1f17] text-[#ffb787] border border-[#422e1e]"
-                              : "bg-[#15241b] text-[#a8dab5] border border-[#223a2b]"
-                        }`}
+                      <StatusBadge
+                        tone={isOver ? "danger" : isNear ? "warning" : "success"}
+                        icon={
+                          isOver || isNear ? (
+                            <AlertTriangle className="h-3 w-3" />
+                          ) : (
+                            <CheckCircle2 className="h-3 w-3" />
+                          )
+                        }
+                        className="font-mono"
                       >
                         {pct}%
+                      </StatusBadge>
+                    )}
+                  </div>
+
+                  <div className="flex items-baseline gap-1.5 flex-wrap">
+                    <span className="font-mono text-xl font-bold text-[#e4e5ea]">
+                      {formatINR(spent)}
+                    </span>
+                    {hasLimit && (
+                      <span className="font-mono text-xs text-[#9b9ea9]">
+                        / {formatINR(limit)}
                       </span>
                     )}
                   </div>
 
-                  {/* Amounts - Big, immediate readable figures */}
-                  <div>
-                    <div className="text-[10px] uppercase tracking-wider font-semibold text-[#90929d]">
-                      Monthly Spent / Target Limit
-                    </div>
-                    <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
-                      <span className="font-mono text-xl sm:text-2xl font-extrabold text-[#e2e2e7]">
-                        {formatINR(spent)}
-                      </span>
-                      {hasLimit && (
-                        <span className="font-mono text-sm text-[#90929d]">
-                          / {formatINR(limit)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
                   {hasLimit ? (
                     <div className="space-y-1.5">
-                      <div className="w-full bg-[#16171c] h-2.5 rounded-full overflow-hidden border border-[#23252c]">
+                      <div
+                        className="w-full bg-[#1e2028] h-2 rounded-full overflow-hidden"
+                        role="progressbar"
+                        aria-valuenow={pct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={`${cat.name} budget usage`}
+                      >
                         <div
                           className={`h-full rounded-full transition-all duration-300 ${
                             isOver
                               ? "bg-[#f2b8b5]"
-                              : pct > 80
+                              : isNear
                                 ? "bg-[#ffb787]"
                                 : "bg-[#a8dab5]"
                           }`}
@@ -719,33 +1082,37 @@ export function BudgetView({
                         />
                       </div>
 
-                      <div className="flex items-center justify-between text-xs pt-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
                         {isOver ? (
-                          <span className="text-[#f2b8b5] flex items-center gap-1 font-semibold">
-                            <AlertTriangle className="h-3.5 w-3.5" />
+                          <span className="text-[#f2b8b5] font-medium font-mono">
                             Over by {formatINR(spent - limit)}
                           </span>
                         ) : (
-                          <span className="text-[#a8dab5] font-medium flex items-center gap-1.5">
-                            <span>{formatINR(remainingCat)} left</span>
-                            <span className="text-[#90929d] font-mono text-[11px]">
-                              (~{formatINR(catDailyAllowance)}/day allowance)
-                            </span>
+                          <span className="text-[#a8dab5] font-medium font-mono">
+                            {formatINR(remainingCat)} left
+                            {!isViewingPastCategoryMonth && (
+                              <span className="text-[#9b9ea9] font-normal">
+                                {" "}
+                                (~{formatINR(catDailyAllowance)}/d)
+                              </span>
+                            )}
                           </span>
                         )}
-                        <span className="text-[11px] text-[#90929d]">
-                          {monthPace.daysLeft}d remaining
+                        <span className="text-[11px] text-[#9b9ea9]">
+                          {isViewingPastCategoryMonth
+                            ? "Monthly total"
+                            : `${monthPace.daysLeft}d left`}
                         </span>
                       </div>
                     </div>
                   ) : (
-                    <div className="text-xs text-[#90929d] flex items-center justify-between pt-1 border-t border-[#1a1c22]">
-                      <span>No monthly ceiling configured</span>
+                    <div className="text-xs text-[#9b9ea9] flex items-center justify-between pt-1 border-t border-[#1e2028]">
+                      <span>No ceiling configured</span>
                       {onOpenSettings && (
                         <button
                           type="button"
                           onClick={onOpenSettings}
-                          className="text-[#a8c7fa] hover:underline font-medium"
+                          className="text-[#a8c7fa] hover:underline font-medium min-h-[44px] px-1.5 inline-flex items-center"
                         >
                           Set limit
                         </button>
@@ -753,132 +1120,161 @@ export function BudgetView({
                     </div>
                   )}
 
-                  {/* If Food & Dining, show Tea subcategory breakdown inside */}
-                  {(cat.id === "cat_food" ||
-                    cat.name.toLowerCase().includes("food")) &&
-                    currentMonthSpending.teaSpend > 0 && (
-                      <div className="pt-2 border-t border-[#1e2026] flex items-center justify-between text-xs">
-                        <span className="text-[#90929d] flex items-center gap-1.5">
-                          <Coffee className="h-3.5 w-3.5 text-[#ffb787]" />
-                          <span>Tea subcategory:</span>
-                        </span>
-                        <span className="font-mono font-bold text-[#ffb787] text-sm">
-                          {formatINR(currentMonthSpending.teaSpend)}
-                        </span>
-                      </div>
-                    )}
+                  {catSubItems.length > 0 && (
+                    <div className="pt-2 border-t border-[#1e2028] space-y-1">
+                      {catSubItems.map((sub) => (
+                        <div
+                          key={sub.id}
+                          className="flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <span className="text-[#9b9ea9] flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0 opacity-85"
+                              style={{ backgroundColor: cat.color }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{sub.name}</span>
+                          </span>
+                          <span className="font-mono font-semibold text-[#c4c7d0] shrink-0">
+                            {formatINR(sub.spent)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
-            })}
+            })
+          )}
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* 4. Accounts & Credit Card Gauges (Redesigned Visual Hierarchy) */}
-      <div className="bg-[#16171c] border border-[#23252c] rounded-[28px] p-5 space-y-4 shadow-sm">
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-bold text-[#e2e2e7] m-0">
+      {/* 4. Accounts & Credit Card Gauges */}
+      <SurfaceCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-base font-semibold text-[#e4e5ea] m-0">
               Accounts &amp; Credit Cards
             </h3>
-            <p className="text-xs text-[#90929d] mt-0.5">
-              Liquid balances ({formatINR(totalLiquid)}) • Credit liability (
-              {formatINR(totalCCDebt)})
+            <p className="text-xs text-[#9b9ea9] mt-0.5 truncate">
+              Liquid {formatINR(totalLiquid)} · CC Debt{" "}
+              {formatINR(totalCCDebt)}
             </p>
           </div>
 
           <button
             type="button"
             onClick={onOpenAccounts}
-            className="text-xs text-[#a8c7fa] hover:text-[#b8d4ff] font-medium transition-colors"
+            className="min-h-[44px] px-3.5 rounded-full text-xs text-[#a8c7fa] hover:bg-[#1e2028] font-semibold transition-colors shrink-0"
           >
             Configure
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {accounts.map((acc) => {
-            const isCC = acc.type === "credit_card";
-            const limit = acc.creditLimit || 100000;
-            const utilPct = isCC
-              ? Math.min(100, Math.round(((acc.balance || 0) / limit) * 100))
-              : 0;
-
-            return (
-              <div
-                key={acc.id}
-                className="bg-[#111216] border border-[#1e2026] hover:border-[#262830] transition-colors rounded-2xl p-4 flex flex-col justify-between gap-3 shadow-sm"
+        {accounts.length === 0 ? (
+          <EmptyState
+            icon={<Wallet className="h-6 w-6" />}
+            title="No Accounts Configured"
+            description="Add your bank account, cash wallet, or credit card to track live liquidity."
+            action={
+              <button
+                type="button"
+                onClick={onOpenAccounts}
+                className="min-h-[44px] px-4 py-2 rounded-full bg-[#a8c7fa] text-[#062e6f] text-xs font-semibold"
               >
-                {/* 1. Account Title & Icon (Prominent Header) */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-3">
+                Add Account
+              </button>
+            }
+          />
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {accounts.map((acc) => {
+              const isCC = acc.type === "credit_card";
+              const limit = acc.creditLimit || 100000;
+              const utilPct = isCC
+                ? Math.min(100, Math.round(((acc.balance || 0) / limit) * 100))
+                : 0;
+
+              return (
+                <div
+                  key={acc.id}
+                  className="bg-[#121318] rounded-2xl p-4 flex flex-col justify-between gap-3 min-w-0"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
                     <div
-                      className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0 border border-[#23252c]"
+                      className="h-10 w-10 rounded-xl flex items-center justify-center shrink-0"
                       style={{
-                        backgroundColor: `${acc.color}18`,
+                        backgroundColor: `${acc.color}20`,
                         color: acc.color,
                       }}
                     >
                       {getAccountIcon(acc.icon)}
                     </div>
-                    <div>
-                      <h4 className="text-base sm:text-lg font-bold text-[#e2e2e7] tracking-tight m-0">
+                    <div className="min-w-0">
+                      <h4 className="text-sm sm:text-base font-semibold text-[#e4e5ea] m-0 truncate">
                         {acc.name}
                       </h4>
-                      <div className="text-[11px] text-[#90929d] capitalize mt-0.5">
+                      <div className="text-[11px] text-[#9b9ea9] capitalize truncate">
                         {acc.type.replace("_", " ")}
                         {acc.accountNumber && (
-                          <span className="font-mono text-[#6c6e79] ml-1.5">
+                          <span className="font-mono ml-1.5">
                             {acc.accountNumber}
                           </span>
                         )}
                       </div>
                     </div>
                   </div>
-                </div>
 
-                {/* 2. Amount - The BIGGEST immediate data to be understood */}
-                <div className="pt-1">
-                  <div className="text-[10px] uppercase tracking-wider font-semibold text-[#90929d]">
-                    {isCC ? "Outstanding CC Debt" : "Available Balance"}
-                  </div>
-                  <div
-                    className={`font-mono text-2xl sm:text-3xl font-extrabold mt-1 tracking-tight ${
-                      isCC
-                        ? "text-[#f2b8b5]"
-                        : (acc.balance || 0) > 0
-                          ? "text-[#a8dab5]"
-                          : "text-[#e2e2e7]"
-                    }`}
-                  >
-                    {isCC ? "-" : ""}
-                    {formatINR(acc.balance || 0)}
-                  </div>
-                </div>
-
-                {/* 3. CC Limit Meter */}
-                {isCC && (
-                  <div className="space-y-1.5 pt-2 border-t border-[#1c1d22]">
-                    <div className="flex items-center justify-between text-xs font-mono">
-                      <span className="text-[#c4c6cf]">Limit: {formatINR(limit)}</span>
-                      <span className={utilPct > 70 ? "text-[#f2b8b5] font-semibold" : "text-[#90929d]"}>
-                        {utilPct}% used
-                      </span>
+                  <div>
+                    <div className="text-[10px] uppercase tracking-wider font-semibold text-[#9b9ea9]">
+                      {isCC ? "Unbilled CC Debt" : "Available Balance"}
                     </div>
-                    <div className="w-full bg-[#16171c] h-2 rounded-full overflow-hidden border border-[#23252c]">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          utilPct > 70 ? "bg-[#f2b8b5]" : "bg-[#ffb787]"
-                        }`}
-                        style={{ width: `${utilPct}%` }}
-                      />
+                    <div
+                      className={`font-mono text-xl sm:text-2xl font-bold mt-0.5 truncate ${
+                        isCC
+                          ? "text-[#f2b8b5]"
+                          : (acc.balance || 0) > 0
+                            ? "text-[#a8dab5]"
+                            : "text-[#e4e5ea]"
+                      }`}
+                    >
+                      {isCC ? "-" : ""}
+                      {formatINR(acc.balance || 0)}
                     </div>
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+
+                  {isCC && (
+                    <div className="space-y-1.5 pt-2 border-t border-[#1e2028]">
+                      <div className="flex items-center justify-between text-xs font-mono">
+                        <span className="text-[#c4c7d0]">
+                          Limit {formatINR(limit)}
+                        </span>
+                        <span
+                          className={
+                            utilPct > 70
+                              ? "text-[#f2b8b5] font-semibold"
+                              : "text-[#9b9ea9]"
+                          }
+                        >
+                          {utilPct}% used
+                        </span>
+                      </div>
+                      <div className="w-full bg-[#1e2028] h-2 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            utilPct > 70 ? "bg-[#f2b8b5]" : "bg-[#ffb787]"
+                          }`}
+                          style={{ width: `${utilPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </SurfaceCard>
     </div>
   );
 }
