@@ -13,7 +13,25 @@ import type {
   TransactionSplit,
   AccountType,
 } from "../types";
-import { roundMoney, addMoney } from "../utils/money";
+import { roundMoney, addMoney, subMoney } from "../utils/money";
+import { toLocalDateKey } from "../utils/budgetCycle";
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseCashewDateIso(rawDate: string | undefined): string | null {
+  if (!rawDate) return null;
+  const trimmed = rawDate.trim();
+  if (!trimmed) return null;
+  // Cashew exports local timestamps without timezone suffix; parse as local time to avoid day shifts
+  const normalized = /^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}/.test(trimmed)
+    ? trimmed.replace(" ", "T")
+    : trimmed;
+  const parsed = new Date(normalized);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
 
 export interface CashewPreviewSummary {
   totalRows: number;
@@ -165,7 +183,6 @@ export async function previewCashewCSV(
     }
 
     // Dynamic person discovery from title, note, or repayment subcategory
-    const titleLower = (rawTitle || "").toLowerCase();
     const subcatLower = (subcatName || "").toLowerCase();
     if (subcatLower === "repayment" || subcatLower === "lent") {
       const candidateName = rawTitle ? rawTitle.split(" ")[0].trim() : "";
@@ -194,24 +211,23 @@ export async function previewCashewCSV(
     }
 
     // Check for duplicate transaction in database
-    if (rawDate) {
-      const parsed = new Date(
-        rawDate.replace(" ", "T") + (rawDate.includes("Z") ? "" : "Z"),
-      );
-      if (!isNaN(parsed.getTime())) {
-        const iso = parsed.toISOString();
-        if (!earliestDate || iso < earliestDate) earliestDate = iso;
-        if (!latestDate || iso > latestDate) latestDate = iso;
+    const iso = parseCashewDateIso(rawDate);
+    if (iso) {
+      if (!earliestDate || iso < earliestDate) earliestDate = iso;
+      if (!latestDate || iso > latestDate) latestDate = iso;
 
-        const isDup = existingTxs.some(
-          (tx) =>
-            Math.abs(tx.amount - amount) < 0.01 &&
-            (tx.date === iso || tx.date.slice(0, 10) === iso.slice(0, 10)) &&
-            (tx.title.toLowerCase() === titleLower ||
-              (rawTitle && tx.title.includes(rawTitle))),
-        );
-        if (isDup) duplicateRows++;
-      }
+      const effectiveTitle = (rawTitle || rawNote.split("\n")[0] || "Transaction")
+        .trim()
+        .toLowerCase();
+      const isoDay = toLocalDateKey(iso);
+      const isDup = existingTxs.some(
+        (tx) =>
+          Math.abs(tx.amount - amount) < 0.01 &&
+          (tx.date === iso || toLocalDateKey(tx.date) === isoDay) &&
+          (tx.title.toLowerCase() === effectiveTitle ||
+            (rawTitle && tx.title.toLowerCase().includes(rawTitle.toLowerCase()))),
+      );
+      if (isDup) duplicateRows++;
     }
   }
 
@@ -248,14 +264,14 @@ export function parseDynamicSplits(
   // Pattern 1: Equal split indicated by "₹X each"
   const eachMatch = note.match(/₹?([0-9.]+)\s*each/i);
   if (eachMatch) {
-    const eachAmount = parseFloat(eachMatch[1]);
+    const eachAmount = roundMoney(parseFloat(eachMatch[1]));
     if (!isNaN(eachAmount) && eachAmount > 0) {
       userPersonalShare = eachAmount;
       splits.push({ personId: "user", amount: eachAmount, isSettled: true });
 
       // Find all friend names mentioned in the note
       for (const [pName, person] of personMap.entries()) {
-        const regex = new RegExp(`\\b${pName}\\b`, "i");
+        const regex = new RegExp(`\\b${escapeRegExp(pName)}\\b`, "i");
         if (regex.test(note)) {
           splits.push({
             personId: person.id,
@@ -266,6 +282,13 @@ export function parseDynamicSplits(
       }
 
       if (splits.length > 1) {
+        // Reconcile any rounding paisa difference to user's share
+        const sumShares = splits.reduce((s, item) => addMoney(s, item.amount), 0);
+        const diff = subMoney(roundMoney(totalAmount), sumShares);
+        if (Math.abs(diff) > 0 && Math.abs(diff) <= 0.1) {
+          splits[0].amount = addMoney(splits[0].amount, diff);
+          userPersonalShare = splits[0].amount;
+        }
         return { splits, userPersonalShare };
       }
 
@@ -445,7 +468,22 @@ export async function importCashewCSV(
         subcatMap.set(`${s.categoryId}::${s.name.toLowerCase()}`, s);
       }
 
-      const existingTxs = await database.transactions.toArray();
+      const preExistingTxs = await database.transactions.toArray();
+      const usedAccountIds = new Set(existingAccounts.map((a) => a.id));
+      const usedCategoryIds = new Set(existingCats.map((c) => c.id));
+      const usedSubcatIds = new Set(existingSubcats.map((s) => s.id));
+      const usedPersonIds = new Set(existingPeople.map((p) => p.id));
+
+      const uniqueSlugId = (prefix: string, name: string, used: Set<string>) => {
+        const base = `${prefix}_${name.replace(/[^a-zA-Z0-9]/g, "_").toLowerCase() || "item"}`;
+        let candidate = base;
+        let idx = 2;
+        while (used.has(candidate)) {
+          candidate = `${base}_${idx++}`;
+        }
+        used.add(candidate);
+        return candidate;
+      };
 
       // 3. Ensure Accounts Exist
       for (const row of dataRows) {
@@ -489,10 +527,11 @@ export async function importCashewCSV(
           }
 
           const newAccount: Account = {
-            id: `acc_${rawAccountName.replace(/[^a-zA-Z0-9]/g, "_").toLowerCase()}`,
+            id: uniqueSlugId("acc", rawAccountName, usedAccountIds),
             name: rawAccountName,
             type,
             balance: 0,
+            initialBalance: 0,
             currency: "INR",
             color,
             icon,
@@ -517,7 +556,7 @@ export async function importCashewCSV(
         let cat = categoryMap.get(lowerCat);
         if (!cat) {
           cat = {
-            id: `cat_${catName.replace(/[^a-zA-Z0-9]/g, "_").toLowerCase()}`,
+            id: uniqueSlugId("cat", catName, usedCategoryIds),
             name: catName,
             type: catName.toLowerCase() === "income" ? "income" : "expense",
             icon: "Folder",
@@ -535,7 +574,7 @@ export async function importCashewCSV(
           const subKey = `${cat.id}::${subcatName.toLowerCase()}`;
           if (!subcatMap.has(subKey)) {
             const sub: Subcategory = {
-              id: `sub_${subcatName.replace(/[^a-zA-Z0-9]/g, "_").toLowerCase()}`,
+              id: uniqueSlugId("sub", `${cat.name}_${subcatName}`, usedSubcatIds),
               categoryId: cat.id,
               name: subcatName,
               icon: "Tag",
@@ -562,7 +601,7 @@ export async function importCashewCSV(
           const targetGroup = meta.defaultGroup === "514" ? group514 : groupPG;
 
           person = {
-            id: `person_${lower.replace(/[^a-zA-Z0-9]/g, "_")}`,
+            id: uniqueSlugId("person", cleanName, usedPersonIds),
             name: cleanName,
             avatar: meta.avatar,
             netBalance: 0,
@@ -589,7 +628,6 @@ export async function importCashewCSV(
       // Helper to add transaction and synchronously update running balances
       const recordCashewTx = async (tx: Transaction) => {
         await database.transactions.add(tx);
-        existingTxs.push(tx);
         transactionsAdded++;
 
         const { accountDeltas, peopleDeltas } = calculateTransactionDeltas(tx);
@@ -645,9 +683,9 @@ export async function importCashewCSV(
         const amount = roundMoney(
           Math.abs(parseFloat(amountStr) || parseFloat(amountUnpaidStr) || 0),
         );
-        const account =
+        let account =
           accountMap.get(accountName?.toLowerCase() || "") ||
-          existingAccounts[0];
+          Array.from(accountMap.values())[0];
         const cat = categoryMap.get(catName?.toLowerCase() || "");
         const subcat = subcatName
           ? subcatMap.get(`${cat?.id}::${subcatName.toLowerCase()}`)
@@ -655,28 +693,45 @@ export async function importCashewCSV(
 
         if (amount === 0) continue;
 
-        // Format Date to ISO
-        let isoDate = new Date().toISOString();
-        if (rawDate) {
-          const parsed = new Date(
-            rawDate.replace(" ", "T") + (rawDate.includes("Z") ? "" : "Z"),
-          );
-          if (!isNaN(parsed.getTime())) {
-            isoDate = parsed.toISOString();
-          }
+        if (!account) {
+          const fallbackName = accountName || "Primary Account";
+          account = {
+            id: uniqueSlugId("acc", fallbackName, usedAccountIds),
+            name: fallbackName,
+            type: "bank",
+            balance: 0,
+            initialBalance: 0,
+            currency: "INR",
+            color: "#0284c7",
+            icon: "Building2",
+            isArchived: false,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          await database.accounts.add(account);
+          accountMap.set(fallbackName.toLowerCase(), account);
+          accountsAdded++;
         }
 
-        // Duplicate Check: Check if transaction already exists
-        const isDuplicate = existingTxs.some(
+        // Format Date to ISO preserving local date
+        const isoDate = parseCashewDateIso(rawDate) || new Date().toISOString();
+        const isoDay = toLocalDateKey(isoDate);
+
+        // Duplicate Check against transactions that existed BEFORE this import
+        const isDuplicate = preExistingTxs.some(
           (tx) =>
             Math.abs(tx.amount - amount) < 0.01 &&
-            tx.date === isoDate &&
-            tx.title.toLowerCase() === title.trim().toLowerCase(),
+            (tx.date === isoDate || toLocalDateKey(tx.date) === isoDay) &&
+            (tx.title.toLowerCase() === title.trim().toLowerCase() ||
+              (rawTitle && tx.title.toLowerCase().includes(rawTitle.trim().toLowerCase()))),
         );
         if (isDuplicate) {
           duplicatesSkipped++;
           continue;
         }
+
+        const makeTxId = () =>
+          `tx_cashew_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`;
 
         // Detect Internal Transfer
         const isTransfer =
@@ -687,24 +742,25 @@ export async function importCashewCSV(
           const isOutflow =
             parseFloat(amountStr) < 0 || note.includes("Transfer Out");
           if (isOutflow) {
-            let toAccId: string | undefined = undefined;
+            let destAcc: Account | undefined = undefined;
             if (note.includes("→")) {
               const destName = note.split("→")[1]?.trim().toLowerCase();
               if (destName) {
-                const destAcc = Array.from(accountMap.values()).find((a) =>
+                destAcc = Array.from(accountMap.values()).find((a) =>
                   destName.includes(a.name.toLowerCase()),
                 );
-                if (destAcc) toAccId = destAcc.id;
               }
             }
+            const toAccId = destAcc?.id;
 
             const txType =
-              account.type === "bank" && toAccId?.includes("credit")
+              !["credit_card", "loan"].includes(account.type) &&
+              destAcc?.type === "credit_card"
                 ? "credit_card_payment"
                 : "transfer";
 
             const tx: Transaction = {
-              id: `tx_cashew_${Date.now()}_${i}`,
+              id: makeTxId(),
               type: txType,
               title: title.trim() || "Internal Account Transfer",
               date: isoDate,
@@ -724,13 +780,13 @@ export async function importCashewCSV(
           continue;
         }
 
-        // Detect Friend Settlement / Repayment
-        const lowerTitle = title.toLowerCase();
+        // Detect Friend Settlement / Repayment using word-boundary matching
         const lowerSubcat = (subcatName || "").toLowerCase();
         let matchedFriend: Person | undefined = undefined;
 
         for (const [pName, p] of personMap.entries()) {
-          if (lowerTitle.includes(pName) || lowerTitle === pName) {
+          const boundaryRegex = new RegExp(`\\b${escapeRegExp(pName)}\\b`, "i");
+          if (boundaryRegex.test(title) || title.trim().toLowerCase() === pName) {
             matchedFriend = p;
             break;
           }
@@ -750,7 +806,7 @@ export async function importCashewCSV(
         if (matchedFriend && (isIncome || lowerSubcat === "repayment")) {
           // FRIEND SETTLEMENT: Zero personal income, zero personal expense
           const tx: Transaction = {
-            id: `tx_cashew_${Date.now()}_${i}`,
+            id: makeTxId(),
             type: "settlement_received",
             title: `${matchedFriend.name} Settlement`,
             date: isoDate,
@@ -769,14 +825,14 @@ export async function importCashewCSV(
           continue;
         }
 
-        // Detect Loan / Lent to friend
+        // Detect Loan / Lent to friend: MUST use type "lent" so friend receivable netBalance updates!
         if (
           matchedFriend &&
           (lowerSubcat === "lent" || !!parseFloat(amountUnpaidStr))
         ) {
           const tx: Transaction = {
-            id: `tx_cashew_${Date.now()}_${i}`,
-            type: "expense",
+            id: makeTxId(),
+            type: "lent",
             title: `${matchedFriend.name} (Lent)`,
             date: isoDate,
             amount,
@@ -825,7 +881,7 @@ export async function importCashewCSV(
           );
 
           const tx: Transaction = {
-            id: `tx_cashew_${Date.now()}_${i}`,
+            id: makeTxId(),
             type: "shared_expense",
             title,
             date: isoDate,
@@ -851,7 +907,7 @@ export async function importCashewCSV(
 
         // Standard Expense or Income
         const tx: Transaction = {
-          id: `tx_cashew_${Date.now()}_${i}`,
+          id: makeTxId(),
           type: isIncome ? "income" : "expense",
           title,
           date: isoDate,

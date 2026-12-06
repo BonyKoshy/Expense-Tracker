@@ -184,7 +184,18 @@ export function ManagePeopleGroupsModal({
       if (
         window.confirm(`Are you sure you want to delete group "${g.name}"?`)
       ) {
-        await db.groups.delete(g.id);
+        await db.transaction("rw", [db.groups, db.people], async () => {
+          const allPeople = await db.people.toArray();
+          for (const person of allPeople) {
+            if (person.groupIds?.includes(g.id)) {
+              await db.people.update(person.id, {
+                groupIds: person.groupIds.filter((gid) => gid !== g.id),
+                updatedAt: new Date().toISOString(),
+              });
+            }
+          }
+          await db.groups.delete(g.id);
+        });
         if (editingGroupId === g.id) resetGroupForm();
         if (onSuccess) onSuccess(`Group "${g.name}" removed.`);
       }

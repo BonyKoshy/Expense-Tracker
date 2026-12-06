@@ -3,7 +3,8 @@ import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
 import { PieChart as PieChartIcon } from "lucide-react";
 import type { Transaction, Category } from "@/types";
 import { formatINR } from "@/utils/formatters";
-import { toLocalDateKey } from "@/utils/budgetCycle";
+import { calculatePeriodFinancialSummary } from "@/services/accountingEngine";
+import { roundMoney } from "@/utils/money";
 import { SurfaceCard } from "../ui/SurfaceCard";
 import { EmptyState } from "../ui/EmptyState";
 import { StatusBadge } from "../ui/StatusBadge";
@@ -42,37 +43,19 @@ export function AnalyticsView({
   }, []);
 
   const { categorySpendingData, totalSpend } = useMemo(() => {
-    const map = new Map<string, number>();
+    const summary = calculatePeriodFinancialSummary(
+      transactions,
+      (txDateKey) => txDateKey.slice(0, 7) === currentMonthKey,
+    );
 
-    for (const tx of transactions) {
-      if (
-        (tx.type === "expense" || tx.type === "shared_expense") &&
-        tx.categoryId &&
-        tx.personalExpenseAmount > 0
-      ) {
-        if (tx.isRecurring && tx.categoryId === "cat_investments") {
-          continue;
-        }
-        const txDateKey = toLocalDateKey(tx.date);
-        if (!txDateKey || txDateKey.slice(0, 7) !== currentMonthKey) {
-          continue;
-        }
-        map.set(
-          tx.categoryId,
-          (map.get(tx.categoryId) || 0) + tx.personalExpenseAmount,
-        );
-      }
-    }
-
-    let total = 0;
-    const rows = Array.from(map.entries())
+    const rows = Array.from(summary.categorySpendMap.entries())
+      .filter(([, amount]) => amount > 0)
       .map(([catId, amount], index) => {
         const cat = categories.find((c) => c.id === catId);
-        const rounded = Math.round(amount * 100) / 100;
-        total += rounded;
+        const rounded = roundMoney(amount);
         return {
           id: catId,
-          name: cat?.name || "Other",
+          name: cat?.name || (catId === "uncategorized" ? "Uncategorized" : "Other"),
           amount: rounded,
           color:
             cat?.color ||
@@ -81,7 +64,7 @@ export function AnalyticsView({
       })
       .sort((a, b) => b.amount - a.amount);
 
-    return { categorySpendingData: rows, totalSpend: total };
+    return { categorySpendingData: rows, totalSpend: summary.personalSpend };
   }, [transactions, categories, currentMonthKey]);
 
   return (

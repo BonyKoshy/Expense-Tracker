@@ -22,6 +22,7 @@ import type {
 } from "@/types";
 import { formatINR, formatDate } from "@/utils/formatters";
 import { toLocalDateKey } from "@/utils/budgetCycle";
+import { calculatePeriodFinancialSummary } from "@/services/accountingEngine";
 import { SurfaceCard } from "@/components/ui/SurfaceCard";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -75,16 +76,14 @@ export function TransactionsView({
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   }, []);
 
-  // Group transactions by YYYY-MM (always include currentMonthKey)
+  // Group transactions by local YYYY-MM (always include currentMonthKey)
   const monthGroups: MonthGroup[] = useMemo(() => {
     const map = new Map<string, Transaction[]>();
     map.set(currentMonthKey, []);
 
     for (const tx of transactions) {
-      const date = new Date(tx.date);
-      const key = !isNaN(date.getTime())
-        ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`
-        : "unknown";
+      const localKey = toLocalDateKey(tx.date);
+      const key = localKey && localKey.length >= 7 ? localKey.slice(0, 7) : "unknown";
 
       if (!map.has(key)) {
         map.set(key, []);
@@ -116,26 +115,7 @@ export function TransactionsView({
         });
       }
 
-      let personalSpend = 0;
-      let totalSwiped = 0;
-      let totalIncome = 0;
-      let settlementsReceived = 0;
-
-      for (const tx of txs) {
-        if (tx.type === "expense") {
-          personalSpend += tx.personalExpenseAmount || tx.amount || 0;
-          totalSwiped += tx.amount || 0;
-        } else if (tx.type === "shared_expense") {
-          personalSpend += tx.personalExpenseAmount || 0;
-          if (!tx.paidByPersonId || tx.paidByPersonId === "user") {
-            totalSwiped += tx.amount || 0;
-          }
-        } else if (tx.type === "income") {
-          totalIncome += tx.amount || 0;
-        } else if (tx.type === "settlement_received") {
-          settlementsReceived += tx.amount || 0;
-        }
-      }
+      const summary = calculatePeriodFinancialSummary(txs);
 
       return {
         key,
@@ -143,10 +123,10 @@ export function TransactionsView({
         year,
         month,
         transactions: txs,
-        personalSpend,
-        totalSwiped,
-        totalIncome,
-        settlementsReceived,
+        personalSpend: summary.personalSpend,
+        totalSwiped: summary.totalBilled,
+        totalIncome: summary.totalIncome,
+        settlementsReceived: summary.settlementsReceived,
       };
     });
   }, [transactions, currentMonthKey]);
@@ -445,6 +425,8 @@ export function TransactionsView({
             { id: "lent", label: "Lent" },
             { id: "settlement_received", label: "Settlements" },
             { id: "income", label: "Inflow" },
+            { id: "refund", label: "Refunds" },
+            { id: "transfer", label: "Transfers" },
           ].map((tab) => {
             const isSelected = selectedType === tab.id;
             return (
@@ -589,6 +571,9 @@ export function TransactionsView({
                       const isSettlement =
                         tx.type === "settlement_received";
                       const isIncome = tx.type === "income";
+                      const isRefund = tx.type === "refund";
+                      const isLoanReceived = tx.type === "loan_received";
+                      const isLoanRepay = tx.type === "loan_repayment";
                       const isCCPay = tx.type === "credit_card_payment";
                       const isTransfer = tx.type === "transfer";
 
@@ -608,18 +593,18 @@ export function TransactionsView({
                                     className={`h-10 w-10 rounded-2xl shrink-0 flex items-center justify-center ${
                                       isShared || isLent
                                         ? "bg-[#2b1f16] text-[#ffb787]"
-                                        : isSettlement || isIncome
+                                        : isSettlement || isIncome || isRefund || isLoanReceived
                                           ? "bg-[#14251b] text-[#a8dab5]"
-                                          : isCCPay
+                                          : isCCPay || isLoanRepay
                                             ? "bg-[#1a2536] text-[#a8c7fa]"
                                             : "bg-[#1e2028] text-[#a8c7fa]"
                                     }`}
                                   >
                                     {isShared ? (
                                       <Users className="h-4 w-4" />
-                                    ) : isSettlement || isIncome ? (
+                                    ) : isSettlement || isIncome || isRefund || isLoanReceived ? (
                                       <ArrowDownLeft className="h-4 w-4" />
-                                    ) : isCCPay ? (
+                                    ) : isCCPay || isLoanRepay ? (
                                       <CreditCard className="h-4 w-4" />
                                     ) : (
                                       <ArrowUpRight className="h-4 w-4" />
@@ -696,6 +681,30 @@ export function TransactionsView({
                                           Settlement
                                         </StatusBadge>
                                       )}
+                                      {isRefund && (
+                                        <StatusBadge
+                                          tone="success"
+                                          className="text-[10px] px-2 py-0"
+                                        >
+                                          Refund
+                                        </StatusBadge>
+                                      )}
+                                      {isLoanReceived && (
+                                        <StatusBadge
+                                          tone="primary"
+                                          className="text-[10px] px-2 py-0"
+                                        >
+                                          Loan Received
+                                        </StatusBadge>
+                                      )}
+                                      {isLoanRepay && (
+                                        <StatusBadge
+                                          tone="primary"
+                                          className="text-[10px] px-2 py-0"
+                                        >
+                                          Loan Repayment
+                                        </StatusBadge>
+                                      )}
                                       {tx.groupId && (
                                         <StatusBadge
                                           tone="primary"
@@ -760,16 +769,16 @@ export function TransactionsView({
                                   ) : (
                                     <div
                                       className={`font-mono text-xs sm:text-sm font-bold ${
-                                        isIncome || isSettlement
+                                        isIncome || isSettlement || isRefund || isLoanReceived
                                           ? "text-[#a8dab5]"
-                                          : isTransfer
+                                          : isTransfer || isCCPay || isLoanRepay
                                             ? "text-[#a8c7fa]"
                                             : isLent
                                               ? "text-[#ffb787]"
                                               : "text-[#e4e5ea]"
                                       }`}
                                     >
-                                      {isIncome || isSettlement ? "+" : "-"}
+                                      {isIncome || isSettlement || isRefund || isLoanReceived ? "+" : "-"}
                                       {formatINR(tx.amount)}
                                     </div>
                                   )}

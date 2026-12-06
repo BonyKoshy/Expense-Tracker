@@ -24,25 +24,29 @@ export function ManageCategoriesModal({
   const [catType, setCatType] = useState<CategoryType>("expense");
   const [catColor, setCatColor] = useState("#a8c7fa");
 
-  const [selectedParentCatId, setSelectedParentCatId] = useState(
-    categories[0]?.id || "",
-  );
+  const [selectedParentCatId, setSelectedParentCatId] = useState("");
   const [subName, setSubName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const idPrefix = useId();
+  const effectiveParentCatId = selectedParentCatId || categories[0]?.id || "";
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!catName.trim()) {
+    const trimmed = catName.trim();
+    if (!trimmed) {
       setError("Category name is required.");
+      return;
+    }
+    if (categories.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
+      setError(`Category "${trimmed}" already exists.`);
       return;
     }
 
     try {
       const newCat: Category = {
         id: `cat_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        name: catName.trim(),
+        name: trimmed,
         type: catType,
         icon: "Tag",
         color: catColor,
@@ -62,19 +66,30 @@ export function ManageCategoriesModal({
   const handleAddSubcategory = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!subName.trim()) {
+    const trimmed = subName.trim();
+    if (!trimmed) {
       setError("Subcategory name is required.");
       return;
     }
-    if (!selectedParentCatId) {
+    if (!effectiveParentCatId) {
       setError("Please select a parent category.");
+      return;
+    }
+    if (
+      subcategories.some(
+        (s) =>
+          s.categoryId === effectiveParentCatId &&
+          s.name.toLowerCase() === trimmed.toLowerCase(),
+      )
+    ) {
+      setError(`Subcategory "${trimmed}" already exists in this category.`);
       return;
     }
 
     try {
       const newSub: Subcategory = {
         id: `sub_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        categoryId: selectedParentCatId,
+        categoryId: effectiveParentCatId,
         name: subName.trim(),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -208,7 +223,7 @@ export function ManageCategoriesModal({
             </label>
             <select
               id={`${idPrefix}-parent-cat`}
-              value={selectedParentCatId}
+              value={effectiveParentCatId}
               onChange={(e) => setSelectedParentCatId(e.target.value)}
               className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
             >

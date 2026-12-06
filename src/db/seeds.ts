@@ -14,6 +14,7 @@ export const INITIAL_ACCOUNTS: Account[] = [
     name: "HDFC Bank",
     type: "bank",
     balance: 0,
+    initialBalance: 0,
     currency: "INR",
     color: "#0284c7", // Sky 600
     icon: "Building2",
@@ -29,6 +30,7 @@ export const INITIAL_ACCOUNTS: Account[] = [
     name: "CANARA Bank",
     type: "bank",
     balance: 0,
+    initialBalance: 0,
     currency: "INR",
     color: "#9fd5cb", // Pastel Teal Mint
     icon: "Landmark",
@@ -43,6 +45,7 @@ export const INITIAL_ACCOUNTS: Account[] = [
     name: "HDFC MoneyBack+",
     type: "credit_card",
     balance: 0,
+    initialBalance: 0,
     creditLimit: 100000,
     billingCycleDay: 15,
     paymentDueDay: 5,
@@ -60,6 +63,7 @@ export const INITIAL_ACCOUNTS: Account[] = [
     name: "Amazon Pay Wallet",
     type: "wallet",
     balance: 0,
+    initialBalance: 0,
     currency: "INR",
     color: "#f3b791", // Pastel Peach
     icon: "Wallet",
@@ -73,6 +77,7 @@ export const INITIAL_ACCOUNTS: Account[] = [
     name: "CASH",
     type: "cash",
     balance: 0,
+    initialBalance: 0,
     currency: "INR",
     color: "#a8dab5", // Pastel Sage
     icon: "Banknote",
@@ -85,6 +90,7 @@ export const INITIAL_ACCOUNTS: Account[] = [
     name: "ICCSL RD",
     type: "investment",
     balance: 0,
+    initialBalance: 0,
     currency: "INR",
     color: "#d0bcff", // Pastel Lavender
     icon: "PiggyBank",

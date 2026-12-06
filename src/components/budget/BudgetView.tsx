@@ -36,6 +36,11 @@ import {
   toLocalDateKey,
 } from "@/utils/budgetCycle";
 import { aggregateBudgetSpending } from "@/utils/budgetSpending";
+import { addMoney, subMoney } from "@/utils/money";
+import {
+  getCommitmentPeriodKey,
+  isCommitmentDueInCycle,
+} from "@/services/accountingEngine";
 import { SurfaceCard } from "@/components/ui/SurfaceCard";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -88,7 +93,7 @@ export function BudgetView({
   const [isCustomizingCategories, setIsCustomizingCategories] = useState(false);
 
   const expenseCategories = useMemo(
-    () => categories.filter((c) => c.type === "expense"),
+    () => categories.filter((c) => c.type === "expense" || c.type === "both"),
     [categories],
   );
 
@@ -248,18 +253,18 @@ export function BudgetView({
     (a) => !a.isArchived && a.type === "investment",
   );
 
-  const totalLiquid = liquidAccounts.reduce(
-    (sum, a) => sum + (a.balance || 0),
-    0,
-  );
-  const totalCCDebt = creditAccounts.reduce(
-    (sum, a) => sum + (a.balance || 0),
-    0,
-  );
-  const totalInvestments = investmentAccounts.reduce(
-    (sum, a) => sum + (a.balance || 0),
-    0,
-  );
+  const totalLiquid = breakdown
+    ? breakdown.totalLiquidBalances
+    : liquidAccounts.reduce((sum, a) => addMoney(sum, a.balance || 0), 0);
+  const totalCCDebt = breakdown
+    ? breakdown.unbilledCCLiability
+    : creditAccounts.reduce(
+        (sum, a) => addMoney(sum, Math.max(0, a.balance || 0)),
+        0,
+      );
+  const totalInvestments = breakdown
+    ? breakdown.totalInvestments
+    : investmentAccounts.reduce((sum, a) => addMoney(sum, a.balance || 0), 0);
 
   const totalRecurring = recurringCommitments
     .filter(
@@ -268,9 +273,12 @@ export function BudgetView({
         c.isReservedCommitment &&
         (!c.startDate || c.startDate.slice(0, 7) <= currentMonthKey) &&
         (!c.endDate || c.endDate.slice(0, 7) >= currentMonthKey) &&
-        (!c.totalInstallments || c.paidInstallments < c.totalInstallments),
+        (!c.totalInstallments || c.paidInstallments < c.totalInstallments) &&
+        (c.frequency !== "yearly" ||
+          !c.startDate ||
+          c.startDate.slice(5, 7) === currentMonthKey.slice(5, 7)),
     )
-    .reduce((sum, c) => sum + c.amount, 0);
+    .reduce((sum, c) => addMoney(sum, c.amount), 0);
 
   const { totalReceivables, totalPayables } = useMemo(() => {
     if (breakdown) {
@@ -283,19 +291,22 @@ export function BudgetView({
     let pay = 0;
     for (const p of people) {
       const net = p.netBalance || 0;
-      if (net > 0) rec += net;
-      else if (net < 0) pay += Math.abs(net);
+      if (net > 0) rec = addMoney(rec, net);
+      else if (net < 0) pay = addMoney(pay, Math.abs(net));
     }
     return { totalReceivables: rec, totalPayables: pay };
   }, [breakdown, people]);
 
-  const netSplitBalance = totalReceivables - totalPayables;
+  const netSplitBalance = subMoney(totalReceivables, totalPayables);
 
-  const overallPct = Math.min(
-    100,
-    Math.round(
-      (currentMonthSpending.totalMonthSpend / (overallMonthlyBudget || 1)) *
-        100,
+  const overallPct = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round(
+        (currentMonthSpending.totalMonthSpend / (overallMonthlyBudget || 1)) *
+          100,
+      ),
     ),
   );
   const isOverallOver =
@@ -633,11 +644,22 @@ export function BudgetView({
               const account = accounts.find((a) => a.id === comm.accountId);
               const isFuture =
                 comm.startDate && comm.startDate.slice(0, 7) > currentMonthKey;
+              const commPeriodKey = getCommitmentPeriodKey(
+                comm.frequency || "monthly",
+                now,
+              );
               const isDoneThisMonth = transactions.some(
                 (tx) =>
                   tx.recurringCommitmentId === comm.id &&
-                  (toLocalDateKey(tx.date)?.slice(0, 7) ||
-                    tx.date.slice(0, 7)) === currentMonthKey,
+                  getCommitmentPeriodKey(
+                    comm.frequency || "monthly",
+                    tx.date,
+                  ) === commPeriodKey,
+              );
+              const isScheduledNow = isCommitmentDueInCycle(
+                comm,
+                transactions,
+                now,
               );
 
               return (
@@ -710,11 +732,13 @@ export function BudgetView({
                           <CheckCircle2 className="h-3 w-3" />
                           Done
                         </span>
-                      ) : (
+                      ) : isScheduledNow ? (
                         <span className="text-[#a8c7fa] inline-flex items-center gap-1">
                           <Calendar className="h-3 w-3" />
                           Due
                         </span>
+                      ) : (
+                        <span className="text-[#9b9ea9]">Scheduled</span>
                       )}
                     </div>
                   </div>
@@ -953,7 +977,7 @@ export function BudgetView({
               const limit = cat.monthlyBudget || 0;
               const hasLimit = limit > 0;
               const pct = hasLimit
-                ? Math.min(100, Math.round((spent / limit) * 100))
+                ? Math.max(0, Math.min(100, Math.round((spent / limit) * 100)))
                 : 0;
               const isInvestmentGoal = cat.id === "cat_investments";
               const goalMet = isInvestmentGoal && hasLimit && spent >= limit;
@@ -1196,9 +1220,12 @@ export function BudgetView({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {accounts.map((acc) => {
               const isCC = acc.type === "credit_card";
-              const limit = acc.creditLimit || 100000;
-              const utilPct = isCC
-                ? Math.min(100, Math.round(((acc.balance || 0) / limit) * 100))
+              const isLoan = acc.type === "loan";
+              const isLiab = isCC || isLoan;
+              const limit = acc.creditLimit || 0;
+              const hasLimit = isCC && limit > 0;
+              const utilPct = hasLimit
+                ? Math.max(0, Math.min(100, Math.round(((acc.balance || 0) / limit) * 100)))
                 : 0;
 
               return (
@@ -1233,46 +1260,58 @@ export function BudgetView({
 
                   <div>
                     <div className="text-[10px] uppercase tracking-wider font-semibold text-[#9b9ea9]">
-                      {isCC ? "Unbilled CC Debt" : "Available Balance"}
+                      {isCC
+                        ? "Unbilled CC Debt"
+                        : isLoan
+                          ? "Loan Principal Due"
+                          : "Current Balance"}
                     </div>
                     <div
                       className={`font-mono text-xl sm:text-2xl font-bold mt-0.5 truncate ${
-                        isCC
+                        isLiab
                           ? "text-[#f2b8b5]"
                           : (acc.balance || 0) > 0
                             ? "text-[#a8dab5]"
                             : "text-[#e4e5ea]"
                       }`}
                     >
-                      {isCC ? "-" : ""}
+                      {isLiab && (acc.balance || 0) > 0 ? "-" : ""}
                       {formatINR(acc.balance || 0)}
                     </div>
                   </div>
 
                   {isCC && (
                     <div className="space-y-1.5 pt-2 border-t border-[#1e2028]">
-                      <div className="flex items-center justify-between text-xs font-mono">
-                        <span className="text-[#c4c7d0]">
-                          Limit {formatINR(limit)}
-                        </span>
-                        <span
-                          className={
-                            utilPct > 70
-                              ? "text-[#f2b8b5] font-semibold"
-                              : "text-[#9b9ea9]"
-                          }
-                        >
-                          {utilPct}% used
-                        </span>
-                      </div>
-                      <div className="w-full bg-[#1e2028] h-2 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${
-                            utilPct > 70 ? "bg-[#f2b8b5]" : "bg-[#ffb787]"
-                          }`}
-                          style={{ width: `${utilPct}%` }}
-                        />
-                      </div>
+                      {hasLimit ? (
+                        <>
+                          <div className="flex items-center justify-between text-xs font-mono">
+                            <span className="text-[#c4c7d0]">
+                              Limit {formatINR(limit)}
+                            </span>
+                            <span
+                              className={
+                                utilPct > 70
+                                  ? "text-[#f2b8b5] font-semibold"
+                                  : "text-[#9b9ea9]"
+                              }
+                            >
+                              {utilPct}% used
+                            </span>
+                          </div>
+                          <div className="w-full bg-[#1e2028] h-2 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                utilPct > 70 ? "bg-[#f2b8b5]" : "bg-[#ffb787]"
+                              }`}
+                              style={{ width: `${utilPct}%` }}
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-xs text-[#9b9ea9]">
+                          No credit limit configured
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

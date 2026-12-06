@@ -276,8 +276,8 @@ export function HomeView({
             </div>
             <div className="text-[11px] text-[#9b9ea9] mt-0.5 truncate">
               {breakdown.primaryBankName
-                ? `${breakdown.primaryBankName} + Cash`
-                : "Liquid balances"}
+                ? `${breakdown.primaryBankName} + Wallets + Cash`
+                : "Operational liquid balances"}
             </div>
           </div>
 
@@ -429,6 +429,17 @@ export function HomeView({
               const isLent = tx.type === "lent";
               const isSettlement = tx.type === "settlement_received";
               const isIncome = tx.type === "income";
+              const isRefund = tx.type === "refund";
+              const isLoanReceived = tx.type === "loan_received";
+              const isTransfer =
+                tx.type === "transfer" ||
+                tx.type === "credit_card_payment" ||
+                tx.type === "loan_repayment";
+              const isInflow =
+                isSettlement || isIncome || isRefund || isLoanReceived;
+              const isFriendPaidShared =
+                isShared &&
+                Boolean(tx.paidByPersonId && tx.paidByPersonId !== "user");
 
               return (
                 <div
@@ -440,14 +451,14 @@ export function HomeView({
                       className={`h-10 w-10 rounded-2xl shrink-0 flex items-center justify-center ${
                         isShared || isLent
                           ? "bg-[#2b1f16] text-[#ffb787]"
-                          : isSettlement || isIncome
+                          : isInflow
                             ? "bg-[#14251b] text-[#a8dab5]"
                             : "bg-[#1a2536] text-[#a8c7fa]"
                       }`}
                     >
                       {isShared ? (
                         <Users className="h-4 w-4" />
-                      ) : isSettlement || isIncome ? (
+                      ) : isInflow ? (
                         <ArrowDownLeft className="h-4 w-4" />
                       ) : (
                         <ArrowUpRight className="h-4 w-4" />
@@ -458,7 +469,10 @@ export function HomeView({
                         {tx.title}
                       </div>
                       <div className="text-[11px] text-[#9b9ea9] truncate">
-                        {account?.name || "Account"} · {formatDate(tx.date)}
+                        {isFriendPaidShared
+                          ? "Paid by friend"
+                          : account?.name || "Account"}{" "}
+                        · {formatDate(tx.date)}
                       </div>
                     </div>
                   </div>
@@ -466,14 +480,16 @@ export function HomeView({
                   <div className="text-right shrink-0">
                     <div
                       className={`font-mono text-xs sm:text-sm font-semibold ${
-                        isSettlement || isIncome
+                        isInflow
                           ? "text-[#a8dab5]"
                           : isShared || isLent
                             ? "text-[#ffb787]"
-                            : "text-[#e4e5ea]"
+                            : isTransfer
+                              ? "text-[#a8c7fa]"
+                              : "text-[#e4e5ea]"
                       }`}
                     >
-                      {isSettlement || isIncome ? "+" : "-"}
+                      {isInflow ? "+" : "-"}
                       {formatINR(tx.amount)}
                     </div>
                     {isShared && (

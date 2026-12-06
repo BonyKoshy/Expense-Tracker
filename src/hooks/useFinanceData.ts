@@ -4,9 +4,13 @@ import { db } from "../db";
 import { toLocalDateKey } from "../utils/budgetCycle";
 import {
   calculateAvailableToSpend,
+  confirmRecurringCommitmentAtomic,
+  isCommitmentDueInCycle,
+  isLiabilityAccount,
   recordTransaction,
   deleteTransaction,
 } from "../services/accountingEngine";
+import { roundMoney } from "../utils/money";
 import type {
   Account,
   Category,
@@ -52,114 +56,21 @@ export function useFinanceData() {
     );
   }, [accounts, recurringCommitments, people, transactions]);
 
-  const todayStr = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayStr = useMemo(() => toLocalDateKey(new Date()), []);
 
   const todaysTransactions = useMemo(() => {
-    return transactions.filter((tx) => tx.date.slice(0, 10) === todayStr);
+    return transactions.filter((tx) => toLocalDateKey(tx.date) === todayStr);
   }, [transactions, todayStr]);
 
   const dueCommitments = useMemo(() => {
     const today = new Date();
-    const currentMonthKey =
-      toLocalDateKey(today).slice(0, 7) ||
-      `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
-
-    return recurringCommitments.filter((comm) => {
-      if (!comm.isActive) return false;
-      // Future commitments starting in next month must not be marked due for current month
-      if (comm.startDate && comm.startDate.slice(0, 7) > currentMonthKey) {
-        return false;
-      }
-      if (comm.endDate && comm.endDate.slice(0, 7) < currentMonthKey) {
-        return false;
-      }
-      if (
-        comm.totalInstallments &&
-        comm.totalInstallments > 0 &&
-        comm.paidInstallments >= comm.totalInstallments
-      ) {
-        return false;
-      }
-      const alreadyPaid = transactions.some(
-        (tx) =>
-          tx.recurringCommitmentId === comm.id &&
-          (toLocalDateKey(tx.date)?.slice(0, 7) || tx.date.slice(0, 7)) ===
-            currentMonthKey,
-      );
-      return !alreadyPaid;
-    });
+    return recurringCommitments.filter((comm) =>
+      isCommitmentDueInCycle(comm, transactions, today),
+    );
   }, [recurringCommitments, transactions]);
 
   const confirmRecurringCommitment = async (comm: RecurringCommitment) => {
-    const isRD = comm.type === "recurring_investment";
-    const isEmi = comm.type === "emi";
-    const fallbackInvestmentAcc = isRD
-      ? accounts.find((a) => !a.isArchived && a.id === "acc_iccsl_rd") ||
-        accounts.find((a) => !a.isArchived && a.type === "investment")
-      : undefined;
-    const destAccount =
-      comm.toAccountId || (isRD ? fallbackInvestmentAcc?.id : undefined);
-    const isTransfer = isRD && Boolean(destAccount);
-
-    // Ensure EMI commitments mark under Debt & EMIs if no specific category was set,
-    // while recurring investments (RD/savings) never count toward expense budget consumption.
-    const resolvedCategoryId = isEmi
-      ? comm.categoryId && comm.categoryId !== "cat_investments"
-        ? comm.categoryId
-        : "cat_debt"
-      : isRD
-        ? comm.categoryId || "cat_investments"
-        : comm.categoryId;
-
-    const destAccName = accounts
-      .find((a) => a.id === destAccount)
-      ?.name?.toLowerCase();
-    const inferredSubId =
-      comm.subcategoryId ||
-      (resolvedCategoryId === "cat_investments"
-        ? subcategories.find(
-            (s) =>
-              s.categoryId === "cat_investments" &&
-              ((destAccName && s.name.toLowerCase() === destAccName) ||
-                comm.name.toLowerCase().includes(s.name.toLowerCase())),
-          )?.id
-        : undefined);
-
-    const tx: Transaction = {
-      id: `tx_rec_${Date.now()}`,
-      type: isTransfer ? "transfer" : "expense",
-      title: comm.name,
-      date: new Date().toISOString(),
-      amount: comm.amount,
-      accountId: comm.accountId,
-      toAccountId: isTransfer ? destAccount : undefined,
-      categoryId: resolvedCategoryId,
-      subcategoryId: inferredSubId,
-      personalExpenseAmount: isRD || isTransfer ? 0 : comm.amount,
-      isShared: false,
-      paidByPersonId: "user",
-      splits: [{ personId: "user", amount: comm.amount, isSettled: true }],
-      notes: isTransfer
-        ? `Confirmed monthly investment transfer: ${comm.name}`
-        : `Confirmed monthly commitment: ${comm.name}`,
-      recurringCommitmentId: comm.id,
-      isRecurring: true,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-
-    await recordTransaction(db, tx);
-
-    const nextPaid = comm.paidInstallments + 1;
-    const nextRemaining = comm.remainingAmount
-      ? Math.max(0, comm.remainingAmount - comm.amount)
-      : undefined;
-
-    await db.recurringCommitments.update(comm.id, {
-      paidInstallments: nextPaid,
-      remainingAmount: nextRemaining,
-      updatedAt: new Date().toISOString(),
-    });
+    await confirmRecurringCommitmentAtomic(db, comm, accounts, subcategories);
   };
 
   const deleteTransactionWithRevert = async (txId: string) => {
@@ -171,37 +82,42 @@ export function useFinanceData() {
     personName: string,
     amount: number,
   ) => {
-    if (amount <= 0) return;
+    const cleanAmount = roundMoney(amount);
+    if (cleanAmount <= 0) return;
 
     const primaryAcc =
       accounts.find(
         (a) =>
           !a.isArchived &&
           a.isDefault &&
-          a.type !== "credit_card" &&
+          !isLiabilityAccount(a.type) &&
           a.type !== "investment",
       ) ||
       accounts.find((a) => !a.isArchived && a.type === "bank") ||
-      accounts.find((a) => !a.isArchived && a.type !== "credit_card");
-    const targetAccountId = primaryAcc?.id || "acc_hdfc_salary";
-    const targetAccountName = primaryAcc?.name || "Primary Bank";
+      accounts.find((a) => !a.isArchived && !isLiabilityAccount(a.type));
+    if (!primaryAcc) {
+      throw new Error("No active liquid account available to receive settlement.");
+    }
+
+    const person = people.find((p) => p.id === personId);
+    const nowIso = new Date().toISOString();
 
     const settlementTx: Transaction = {
-      id: `tx_settle_${Date.now()}`,
+      id: `tx_settle_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       type: "settlement_received",
       title: `${personName} GPay Settlement`,
-      date: new Date().toISOString(),
-      amount: amount,
-      accountId: targetAccountId,
+      date: nowIso,
+      amount: cleanAmount,
+      accountId: primaryAcc.id,
       personalExpenseAmount: 0,
       isShared: false,
-      groupId: "group_514",
+      groupId: person?.groupIds?.[0],
       paidByPersonId: personId,
-      splits: [{ personId: personId, amount: amount, isSettled: true }],
-      notes: `Settlement received from ${personName} via GPay UPI into ${targetAccountName}.`,
-      tags: ["gpay", "settlement", "pg-split"],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      splits: [{ personId: personId, amount: cleanAmount, isSettled: true }],
+      notes: `Settlement received from ${personName} via GPay UPI into ${primaryAcc.name}.`,
+      tags: ["gpay", "settlement"],
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
 
     await recordTransaction(db, settlementTx);

@@ -13,6 +13,12 @@ import {
 import type { Account, AccountType } from "@/types";
 import { db, safeDeleteAccount } from "@/db";
 import { formatINR } from "@/utils/formatters";
+import { roundMoney, addMoney } from "@/utils/money";
+import {
+  calculateTransactionDeltas,
+  isLiabilityAccount,
+  revertAccountBalanceDelta,
+} from "@/services/accountingEngine";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 
@@ -161,15 +167,37 @@ export function ManageAccountsModal({
       return;
     }
 
-    const balance = parseFloat(balanceStr) || 0;
-    const creditLimit = creditLimitStr ? parseFloat(creditLimitStr) : undefined;
+    const rawBalance = balanceStr.trim() === "" ? 0 : parseFloat(balanceStr);
+    if (!Number.isFinite(rawBalance)) {
+      setError("Please enter a valid account balance.");
+      return;
+    }
+    const balance = roundMoney(rawBalance);
+
+    const rawLimit = creditLimitStr ? parseFloat(creditLimitStr) : undefined;
+    if (rawLimit !== undefined && (!Number.isFinite(rawLimit) || rawLimit < 0)) {
+      setError("Credit limit must be zero or positive.");
+      return;
+    }
+    const creditLimit = rawLimit !== undefined ? roundMoney(rawLimit) : undefined;
+
+    const stmtDay = billingCycleDay ? parseInt(billingCycleDay, 10) : undefined;
+    const dueDay = paymentDueDay ? parseInt(paymentDueDay, 10) : undefined;
+    if (
+      type === "credit_card" &&
+      ((stmtDay !== undefined && (stmtDay < 1 || stmtDay > 31)) ||
+        (dueDay !== undefined && (dueDay < 1 || dueDay > 31)))
+    ) {
+      setError("Statement and payment due days must be between 1 and 31.");
+      return;
+    }
 
     try {
       const nowIso = new Date().toISOString();
       const effectiveDefault =
-        type !== "credit_card" && type !== "investment" ? isDefault : false;
+        !isLiabilityAccount(type) && type !== "investment" ? isDefault : false;
 
-      await db.transaction("rw", db.accounts, async () => {
+      await db.transaction("rw", [db.accounts, db.transactions], async () => {
         if (effectiveDefault) {
           await db.accounts.toCollection().modify((acc) => {
             if (acc.id !== editingId && acc.isDefault) {
@@ -180,13 +208,35 @@ export function ManageAccountsModal({
         }
 
         if (editingId) {
+          const existingAcc = await db.accounts.get(editingId);
+          let nextInitialBalance = existingAcc?.initialBalance;
+
+          if (
+            nextInitialBalance === undefined ||
+            Math.abs((existingAcc?.balance || 0) - balance) > 0.001
+          ) {
+            const allTxs = await db.transactions.toArray();
+            let ledgerDelta = 0;
+            for (const tx of allTxs) {
+              const { accountDeltas } = calculateTransactionDeltas(tx);
+              const d = accountDeltas.get(editingId);
+              if (d) ledgerDelta = addMoney(ledgerDelta, d);
+            }
+            nextInitialBalance = revertAccountBalanceDelta(
+              balance,
+              ledgerDelta,
+              type,
+            );
+          }
+
           await db.accounts.update(editingId, {
             name: name.trim(),
             type,
             balance,
+            initialBalance: nextInitialBalance,
             creditLimit,
-            billingCycleDay: parseInt(billingCycleDay) || undefined,
-            paymentDueDay: parseInt(paymentDueDay) || undefined,
+            billingCycleDay: stmtDay,
+            paymentDueDay: dueDay,
             institution: institution.trim() || undefined,
             accountNumber: accountNumber.trim() || undefined,
             color,
@@ -200,13 +250,14 @@ export function ManageAccountsModal({
             name: name.trim(),
             type,
             balance,
+            initialBalance: balance,
             creditLimit,
-            billingCycleDay: parseInt(billingCycleDay) || undefined,
-            paymentDueDay: parseInt(paymentDueDay) || undefined,
+            billingCycleDay: stmtDay,
+            paymentDueDay: dueDay,
             currency: "INR",
             color,
             icon:
-              type === "credit_card"
+              type === "credit_card" || type === "loan"
                 ? "CreditCard"
                 : type === "cash"
                   ? "Banknote"
@@ -324,6 +375,7 @@ export function ManageAccountsModal({
             >
               <option value="bank">Bank Account</option>
               <option value="credit_card">Credit Card (Liability)</option>
+              <option value="loan">Loan Payable (Liability)</option>
               <option value="wallet">Digital Wallet</option>
               <option value="cash">Cash</option>
               <option value="investment">Investment</option>
@@ -335,7 +387,7 @@ export function ManageAccountsModal({
               htmlFor={`${formIdPrefix}-bal`}
               className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
             >
-              {type === "credit_card" ? "Current Liability (₹)" : "Balance (₹)"}
+              {isLiabilityAccount(type) ? "Current Liability (₹)" : "Balance (₹)"}
             </label>
             <input
               id={`${formIdPrefix}-bal`}
@@ -447,7 +499,7 @@ export function ManageAccountsModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          {type !== "credit_card" && type !== "investment" ? (
+          {!isLiabilityAccount(type) && type !== "investment" ? (
             <label className="flex items-center gap-2.5 cursor-pointer text-xs text-[#c4c7d0] min-h-[44px]">
               <input
                 type="checkbox"
@@ -520,7 +572,7 @@ export function ManageAccountsModal({
             <div className="flex items-center shrink-0">
               {!acc.isDefault &&
                 !acc.isArchived &&
-                acc.type !== "credit_card" &&
+                !isLiabilityAccount(acc.type) &&
                 acc.type !== "investment" && (
                   <button
                     type="button"

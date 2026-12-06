@@ -17,7 +17,7 @@ import {
   INITIAL_RECURRING_COMMITMENTS,
   INITIAL_TRANSACTIONS,
 } from "./seeds";
-import { deleteTransaction } from "../services/accountingEngine";
+import { deleteTransactionInCurrentTx } from "../services/accountingEngine";
 
 export class FinanceTrackerDatabase extends Dexie {
   accounts!: Table<Account, string>;
@@ -162,88 +162,117 @@ export async function safeDeleteAccount(
     return { transactionsReverted: 0 };
   }
 
-  // Find all transactions where this account was source or destination
-  let sourceTxs: Transaction[] = [];
-  try {
-    sourceTxs = await database.transactions
-      .where("accountId")
-      .equals(accountId)
-      .toArray();
-  } catch {
-    sourceTxs = await database.transactions
-      .filter((tx) => tx.accountId === accountId)
-      .toArray();
-  }
+  let revertedCount = 0;
 
-  let destTxs: Transaction[] = [];
-  try {
-    destTxs = await database.transactions
-      .where("toAccountId")
-      .equals(accountId)
-      .toArray();
-  } catch {
-    destTxs = await database.transactions
-      .filter((tx) => tx.toAccountId === accountId)
-      .toArray();
-  }
+  await database.transaction(
+    "rw",
+    [
+      database.accounts,
+      database.transactions,
+      database.people,
+      database.recurringCommitments,
+    ],
+    async () => {
+      let sourceTxs: Transaction[] = [];
+      try {
+        sourceTxs = await database.transactions
+          .where("accountId")
+          .equals(accountId)
+          .toArray();
+      } catch {
+        sourceTxs = await database.transactions
+          .filter((tx) => tx.accountId === accountId)
+          .toArray();
+      }
 
-  const allTxs = Array.from(
-    new Map([...sourceTxs, ...destTxs].map((t) => [t.id, t])).values(),
+      let destTxs: Transaction[] = [];
+      try {
+        destTxs = await database.transactions
+          .where("toAccountId")
+          .equals(accountId)
+          .toArray();
+      } catch {
+        destTxs = await database.transactions
+          .filter((tx) => tx.toAccountId === accountId)
+          .toArray();
+      }
+
+      const allTxs = Array.from(
+        new Map([...sourceTxs, ...destTxs].map((t) => [t.id, t])).values(),
+      );
+
+      // Cleanly revert each transaction inside the single atomic Dexie transaction
+      for (const tx of allTxs) {
+        const deleted = await deleteTransactionInCurrentTx(database, tx.id);
+        if (deleted) revertedCount++;
+      }
+
+      // Delete recurring commitments sourced from this account
+      try {
+        await database.recurringCommitments
+          .where("accountId")
+          .equals(accountId)
+          .delete();
+      } catch {
+        const commitments = await database.recurringCommitments
+          .filter((c) => c.accountId === accountId)
+          .toArray();
+        for (const c of commitments) {
+          await database.recurringCommitments.delete(c.id);
+        }
+      }
+
+      // Clear dangling destination references on remaining recurring commitments
+      const destCommitments = await database.recurringCommitments
+        .filter((c) => c.toAccountId === accountId)
+        .toArray();
+      for (const c of destCommitments) {
+        await database.recurringCommitments.update(c.id, {
+          toAccountId: undefined,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      // Delete account record
+      await database.accounts.delete(accountId);
+    },
   );
 
-  // Cleanly revert each transaction
-  for (const tx of allTxs) {
-    await deleteTransaction(database, tx.id);
-  }
-
-  // Delete recurring commitments linked to this account
-  try {
-    await database.recurringCommitments
-      .where("accountId")
-      .equals(accountId)
-      .delete();
-  } catch {
-    const commitments = await database.recurringCommitments
-      .filter((c) => c.accountId === accountId)
-      .toArray();
-    for (const c of commitments) {
-      await database.recurringCommitments.delete(c.id);
-    }
-  }
-
-  // Delete account record
-  await database.accounts.delete(accountId);
-
-  return { transactionsReverted: allTxs.length };
+  return { transactionsReverted: revertedCount };
 }
 
 /**
- * Safely deletes a person.
+ * Safely deletes a person inside an atomic transaction.
  * Enforces that unsettled debt balances must be cleared first.
  */
 export async function safeDeletePerson(
   database: FinanceTrackerDatabase,
   personId: string,
 ): Promise<void> {
-  const person = await database.people.get(personId);
-  if (!person) throw new Error("Friend not found");
+  await database.transaction(
+    "rw",
+    [database.people, database.groups],
+    async () => {
+      const person = await database.people.get(personId);
+      if (!person) throw new Error("Friend not found");
 
-  if (Math.abs(person.netBalance || 0) > 0.001) {
-    throw new Error(
-      `Cannot delete ${person.name} because they have an active balance of ₹${person.netBalance.toFixed(2)}. Settle the balance first.`,
-    );
-  }
+      if (Math.abs(person.netBalance || 0) > 0.001) {
+        throw new Error(
+          `Cannot delete ${person.name} because they have an active balance of ₹${person.netBalance.toFixed(2)}. Settle the balance first.`,
+        );
+      }
 
-  // Remove person ID from any groups
-  const groups = await database.groups.toArray();
-  for (const group of groups) {
-    if (group.memberIds.includes(personId)) {
-      await database.groups.update(group.id, {
-        memberIds: group.memberIds.filter((id) => id !== personId),
-        updatedAt: new Date().toISOString(),
-      });
-    }
-  }
+      const groups = await database.groups.toArray();
+      for (const group of groups) {
+        if (group.memberIds.includes(personId)) {
+          await database.groups.update(group.id, {
+            memberIds: group.memberIds.filter((id) => id !== personId),
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
 
-  await database.people.delete(personId);
+      await database.people.delete(personId);
+    },
+  );
 }

@@ -79,6 +79,41 @@ export async function deriveKey(
   );
 }
 
+const VALID_ACCOUNT_TYPES = new Set([
+  "bank",
+  "credit_card",
+  "loan",
+  "wallet",
+  "cash",
+  "investment",
+  "other",
+]);
+
+const VALID_TX_TYPES = new Set([
+  "expense",
+  "income",
+  "transfer",
+  "shared_expense",
+  "settlement_received",
+  "settlement_paid",
+  "lent",
+  "credit_card_payment",
+  "refund",
+  "loan_received",
+  "loan_repayment",
+]);
+
+function checkUniqueIds(records: Array<{ id: string }>, tableName: string): string | null {
+  const seen = new Set<string>();
+  for (const r of records) {
+    if (seen.has(r.id)) {
+      return `Duplicate id "${r.id}" found in "${tableName}" table.`;
+    }
+    seen.add(r.id);
+  }
+  return null;
+}
+
 /**
  * Validates the schema of an unencrypted BackupData object
  * before any database operations are permitted.
@@ -89,6 +124,12 @@ export function validateBackupSchema(data: any): {
 } {
   if (!data || typeof data !== "object") {
     return { isValid: false, error: "Backup root must be an object." };
+  }
+  if (
+    data.version !== undefined &&
+    (typeof data.version !== "number" || !Number.isFinite(data.version) || data.version < 1)
+  ) {
+    return { isValid: false, error: "Invalid backup version number." };
   }
   if (!data.data || typeof data.data !== "object") {
     return { isValid: false, error: 'Missing "data" envelope in backup.' };
@@ -108,65 +149,149 @@ export function validateBackupSchema(data: any): {
     return { isValid: false, error: 'Backup missing "accounts" table.' };
   }
   for (const acc of accounts) {
-    if (!acc.id || !acc.name || typeof acc.balance !== "number") {
+    if (
+      !acc ||
+      typeof acc !== "object" ||
+      typeof acc.id !== "string" ||
+      !acc.id ||
+      typeof acc.name !== "string" ||
+      !acc.name ||
+      typeof acc.balance !== "number" ||
+      !Number.isFinite(acc.balance) ||
+      (acc.type !== undefined && !VALID_ACCOUNT_TYPES.has(acc.type))
+    ) {
       return {
         isValid: false,
         error: `Invalid account record: ${JSON.stringify(acc)}`,
       };
     }
   }
+  const dupAcc = checkUniqueIds(accounts, "accounts");
+  if (dupAcc) return { isValid: false, error: dupAcc };
 
   if (!Array.isArray(transactions)) {
     return { isValid: false, error: 'Backup missing "transactions" table.' };
   }
   for (const tx of transactions) {
-    if (!tx.id || !tx.type || typeof tx.amount !== "number" || !tx.date) {
+    if (
+      !tx ||
+      typeof tx !== "object" ||
+      typeof tx.id !== "string" ||
+      !tx.id ||
+      typeof tx.type !== "string" ||
+      !VALID_TX_TYPES.has(tx.type) ||
+      typeof tx.amount !== "number" ||
+      !Number.isFinite(tx.amount) ||
+      tx.amount < 0 ||
+      typeof tx.date !== "string" ||
+      !tx.date
+    ) {
       return {
         isValid: false,
         error: `Invalid transaction record: ${JSON.stringify(tx)}`,
       };
     }
   }
+  const dupTx = checkUniqueIds(transactions, "transactions");
+  if (dupTx) return { isValid: false, error: dupTx };
 
-  if (categories && !Array.isArray(categories)) {
+  if (categories !== undefined && !Array.isArray(categories)) {
     return { isValid: false, error: '"categories" table must be an array.' };
   }
   if (Array.isArray(categories)) {
     for (const cat of categories) {
-      if (!cat.id || !cat.name) {
+      if (!cat || typeof cat !== "object" || !cat.id || !cat.name) {
         return {
           isValid: false,
           error: `Invalid category record: ${JSON.stringify(cat)}`,
         };
       }
     }
+    const dupCat = checkUniqueIds(categories, "categories");
+    if (dupCat) return { isValid: false, error: dupCat };
   }
 
-  if (subcategories && !Array.isArray(subcategories)) {
+  if (subcategories !== undefined && !Array.isArray(subcategories)) {
     return { isValid: false, error: '"subcategories" table must be an array.' };
   }
   if (Array.isArray(subcategories)) {
     for (const sub of subcategories) {
-      if (!sub.id || !sub.name || !sub.categoryId) {
+      if (!sub || typeof sub !== "object" || !sub.id || !sub.name || !sub.categoryId) {
         return {
           isValid: false,
           error: `Invalid subcategory record: ${JSON.stringify(sub)}`,
         };
       }
     }
+    const dupSub = checkUniqueIds(subcategories, "subcategories");
+    if (dupSub) return { isValid: false, error: dupSub };
   }
 
-  if (people && !Array.isArray(people)) {
+  if (people !== undefined && !Array.isArray(people)) {
     return { isValid: false, error: '"people" table must be an array.' };
   }
-  if (groups && !Array.isArray(groups)) {
+  if (Array.isArray(people)) {
+    for (const person of people) {
+      if (
+        !person ||
+        typeof person !== "object" ||
+        !person.id ||
+        !person.name ||
+        (person.netBalance !== undefined &&
+          (typeof person.netBalance !== "number" || !Number.isFinite(person.netBalance)))
+      ) {
+        return {
+          isValid: false,
+          error: `Invalid person record: ${JSON.stringify(person)}`,
+        };
+      }
+    }
+    const dupPeople = checkUniqueIds(people, "people");
+    if (dupPeople) return { isValid: false, error: dupPeople };
+  }
+
+  if (groups !== undefined && !Array.isArray(groups)) {
     return { isValid: false, error: '"groups" table must be an array.' };
   }
-  if (recurringCommitments && !Array.isArray(recurringCommitments)) {
+  if (Array.isArray(groups)) {
+    for (const group of groups) {
+      if (!group || typeof group !== "object" || !group.id || !group.name) {
+        return {
+          isValid: false,
+          error: `Invalid group record: ${JSON.stringify(group)}`,
+        };
+      }
+    }
+    const dupGroups = checkUniqueIds(groups, "groups");
+    if (dupGroups) return { isValid: false, error: dupGroups };
+  }
+
+  if (recurringCommitments !== undefined && !Array.isArray(recurringCommitments)) {
     return {
       isValid: false,
       error: '"recurringCommitments" table must be an array.',
     };
+  }
+  if (Array.isArray(recurringCommitments)) {
+    for (const comm of recurringCommitments) {
+      if (
+        !comm ||
+        typeof comm !== "object" ||
+        !comm.id ||
+        !comm.name ||
+        (comm.amount !== undefined &&
+          (typeof comm.amount !== "number" ||
+            !Number.isFinite(comm.amount) ||
+            comm.amount < 0))
+      ) {
+        return {
+          isValid: false,
+          error: `Invalid recurring commitment record: ${JSON.stringify(comm)}`,
+        };
+      }
+    }
+    const dupComm = checkUniqueIds(recurringCommitments, "recurringCommitments");
+    if (dupComm) return { isValid: false, error: dupComm };
   }
 
   return { isValid: true };
@@ -293,9 +418,18 @@ export async function restoreBackup(
       );
     }
 
-    const salt = base64ToBuffer(encrypted.salt);
-    const iv = base64ToBuffer(encrypted.iv);
-    const ciphertext = base64ToBuffer(encrypted.ciphertext);
+    let salt: Uint8Array;
+    let iv: Uint8Array;
+    let ciphertext: Uint8Array;
+    try {
+      salt = base64ToBuffer(encrypted.salt);
+      iv = base64ToBuffer(encrypted.iv);
+      ciphertext = base64ToBuffer(encrypted.ciphertext);
+    } catch {
+      throw new Error(
+        "Corrupted encrypted backup envelope: invalid base64 encoding.",
+      );
+    }
 
     const key = await deriveKey(password, salt);
 

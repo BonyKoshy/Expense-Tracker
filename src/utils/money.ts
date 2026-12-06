@@ -16,7 +16,7 @@
  */
 export function toPaise(rupees: number): number {
   if (isNaN(rupees) || !isFinite(rupees)) return 0;
-  return Math.round(rupees * 100);
+  return Math.round(rupees * 100 + Math.sign(rupees) * 1e-9);
 }
 
 /**

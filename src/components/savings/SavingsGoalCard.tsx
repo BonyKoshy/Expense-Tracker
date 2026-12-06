@@ -14,6 +14,9 @@ import {
 } from "lucide-react";
 import type { Account, Category, Transaction } from "@/types";
 import { formatINR } from "@/utils/formatters";
+import { toLocalDateKey } from "@/utils/budgetCycle";
+import { addMoney, roundMoney } from "@/utils/money";
+import { isLiabilityAccount } from "@/services/accountingEngine";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { SurfaceCard } from "@/components/ui/SurfaceCard";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -123,55 +126,82 @@ export function SavingsGoalCard({
   }, [categories, selectedCategoryId]);
 
   const categoryTxs = useMemo(() => {
-    return transactions.filter((t) => t.categoryId === selectedCategoryId);
-  }, [transactions, selectedCategoryId]);
+    const investmentIds = new Set(
+      accounts
+        .filter((a) => !a.isArchived && a.type === "investment")
+        .map((a) => a.id),
+    );
+    return transactions.filter((t) => {
+      if (t.categoryId !== selectedCategoryId) return false;
+      // Exclude withdrawals from investment accounts when summing savings deposits
+      if (
+        t.type === "transfer" &&
+        investmentIds.has(t.accountId) &&
+        (!t.toAccountId || !investmentIds.has(t.toAccountId))
+      ) {
+        return false;
+      }
+      return t.type === "expense" || t.type === "shared_expense" || t.type === "transfer";
+    });
+  }, [transactions, accounts, selectedCategoryId]);
+
+  const getTxSavingsContribution = (t: Transaction): number => {
+    if (t.type === "transfer") return roundMoney(t.amount || 0);
+    if (t.type === "shared_expense") return roundMoney(t.personalExpenseAmount || 0);
+    return roundMoney(t.personalExpenseAmount === 0 ? t.amount : (t.personalExpenseAmount ?? t.amount ?? 0));
+  };
 
   const categorySavingsTotal = useMemo(() => {
-    return categoryTxs.reduce((sum, t) => {
-      if (t.type === "income") {
-        return sum + (t.amount || 0);
-      }
-      return sum + (t.personalExpenseAmount || t.amount || 0);
-    }, 0);
+    return categoryTxs.reduce(
+      (sum, t) => addMoney(sum, getTxSavingsContribution(t)),
+      0,
+    );
   }, [categoryTxs]);
 
   const currentMonthCategorySavings = useMemo(() => {
-    const now = new Date();
-    const curMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const curMonth = toLocalDateKey(new Date()).slice(0, 7);
     return categoryTxs
-      .filter((t) => t.date && t.date.slice(0, 7) === curMonth)
-      .reduce((sum, t) => sum + (t.personalExpenseAmount || t.amount || 0), 0);
+      .filter((t) => toLocalDateKey(t.date).slice(0, 7) === curMonth)
+      .reduce((sum, t) => addMoney(sum, getTxSavingsContribution(t)), 0);
   }, [categoryTxs]);
 
-  // Account mode calculation: sum of balances of selected accounts
+  // Account mode calculation: sum of balances of selected non-liability active accounts
   const activeSelectedAccounts = useMemo(() => {
+    const eligible = accounts.filter(
+      (a) => !a.isArchived && !isLiabilityAccount(a.type),
+    );
     if (selectedAccountIds.length === 0) {
-      const matching = accounts.filter(
+      const matching = eligible.filter(
         (a) =>
-          !a.isArchived &&
-          (a.name.toLowerCase().includes("canara") ||
-            a.type === "investment" ||
-            a.name.toLowerCase().includes("saving")),
+          a.name.toLowerCase().includes("canara") ||
+          a.type === "investment" ||
+          a.name.toLowerCase().includes("saving"),
       );
-      return matching.length > 0 ? matching : accounts.slice(0, 1);
+      return matching.length > 0 ? matching : eligible.slice(0, 1);
     }
-    return accounts.filter((a) => selectedAccountIds.includes(a.id));
+    return eligible.filter((a) => selectedAccountIds.includes(a.id));
   }, [accounts, selectedAccountIds]);
 
   const accountSavingsTotal = useMemo(() => {
     if (activeSelectedAccounts.length === 0) {
       return savingsBalance || 0;
     }
-    return activeSelectedAccounts.reduce((sum, a) => sum + (a.balance || 0), 0);
+    return activeSelectedAccounts.reduce(
+      (sum, a) => addMoney(sum, a.balance || 0),
+      0,
+    );
   }, [activeSelectedAccounts, savingsBalance]);
 
   // Effective Savings Balance depending on mode
   const effectiveSavingsBalance = isCategoryMode
     ? categorySavingsTotal
     : accountSavingsTotal;
-  const progressPct = Math.min(
-    100,
-    Math.round((effectiveSavingsBalance / (savingsTarget || 1)) * 100),
+  const progressPct = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round((effectiveSavingsBalance / (savingsTarget || 1)) * 100),
+    ),
   );
 
   const handleToggleAccount = (id: string) => {
@@ -535,7 +565,9 @@ export function SavingsGoalCard({
                 Accounts to Count Toward Savings
               </span>
               <div className="max-h-44 overflow-y-auto space-y-1.5">
-                {accounts.map((acc) => {
+                {accounts
+                  .filter((acc) => !acc.isArchived && !isLiabilityAccount(acc.type))
+                  .map((acc) => {
                   const isChecked = selectedAccountIds.includes(acc.id);
                   return (
                     <label

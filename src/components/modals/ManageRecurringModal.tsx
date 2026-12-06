@@ -8,6 +8,8 @@ import type {
 } from "@/types";
 import { db } from "@/db";
 import { formatINR } from "@/utils/formatters";
+import { toLocalDateKey } from "@/utils/budgetCycle";
+import { roundMoney } from "@/utils/money";
 import { BottomSheet } from "@/components/ui/BottomSheet";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 
@@ -41,7 +43,7 @@ export function ManageRecurringModal({
   );
   const [dayOfMonth, setDayOfMonth] = useState("5");
   const [startDate, setStartDate] = useState(() =>
-    new Date().toISOString().slice(0, 10),
+    toLocalDateKey(new Date()),
   );
   const [totalInstallmentsStr, setTotalInstallmentsStr] = useState("");
   const [paidInstallmentsStr, setPaidInstallmentsStr] = useState("0");
@@ -50,6 +52,12 @@ export function ManageRecurringModal({
   const [error, setError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const idPrefix = useId();
+  const effectiveAccountId = accountId || accounts[0]?.id || "";
+  const effectiveCategoryId =
+    categoryId ||
+    categories.find((c) => c.id === "cat_debt")?.id ||
+    categories[0]?.id ||
+    "";
 
   const handleDelete = async (comm: RecurringCommitment) => {
     try {
@@ -68,8 +76,8 @@ export function ManageRecurringModal({
     e.preventDefault();
     setError(null);
 
-    const amount = parseFloat(amountStr) || 0;
-    if (amount <= 0) {
+    const amount = roundMoney(parseFloat(amountStr) || 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
       setError("Please enter a valid commitment amount.");
       return;
     }
@@ -86,9 +94,7 @@ export function ManageRecurringModal({
       ? Math.max(0, totalInstallments - paidInstallments)
       : undefined;
     const remainingAmount =
-      remainingCount !== undefined ? remainingCount * amount : undefined;
-
-    const effectiveAccountId = accountId || accounts[0]?.id || "";
+      remainingCount !== undefined ? roundMoney(remainingCount * amount) : undefined;
 
     try {
       const newCommitment: RecurringCommitment = {
@@ -98,10 +104,10 @@ export function ManageRecurringModal({
         amount,
         accountId: effectiveAccountId,
         toAccountId:
-          type === "recurring_investment" && toAccountId
+          (type === "recurring_investment" || type === "emi") && toAccountId
             ? toAccountId
             : undefined,
-        categoryId,
+        categoryId: effectiveCategoryId,
         frequency: "monthly",
         dayOfMonth: parseInt(dayOfMonth) || 1,
         startDate,
@@ -258,7 +264,7 @@ export function ManageRecurringModal({
             </label>
             <select
               id={`${idPrefix}-cat`}
-              value={categoryId}
+              value={effectiveCategoryId}
               onChange={(e) => setCategoryId(e.target.value)}
               className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
             >
@@ -279,7 +285,7 @@ export function ManageRecurringModal({
             </label>
             <select
               id={`${idPrefix}-acc`}
-              value={accountId || accounts[0]?.id || ""}
+              value={effectiveAccountId}
               onChange={(e) => setAccountId(e.target.value)}
               className="w-full min-h-[46px] bg-[#17181e] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
             >
@@ -291,13 +297,15 @@ export function ManageRecurringModal({
             </select>
           </div>
 
-          {type === "recurring_investment" && (
+          {(type === "recurring_investment" || type === "emi") && (
             <div>
               <label
                 htmlFor={`${idPrefix}-to-acc`}
                 className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
               >
-                Transfer to Account (Optional)
+                {type === "emi"
+                  ? "Linked Loan Account (Optional)"
+                  : "Transfer to Account (Optional)"}
               </label>
               <select
                 id={`${idPrefix}-to-acc`}
@@ -307,11 +315,20 @@ export function ManageRecurringModal({
               >
                 <option value="">-- None (Standard record) --</option>
                 {accounts
-                  .filter((a) => a.id !== accountId)
+                  .filter(
+                    (a) =>
+                      a.id !== accountId &&
+                      (type === "emi" ? a.type === "loan" : a.type !== "loan"),
+                  )
                   .map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name} (
-                      {a.type === "investment" ? "RD / Investment" : a.type})
+                      {a.type === "investment"
+                        ? "RD / Investment"
+                        : a.type === "loan"
+                          ? "Loan Liability"
+                          : a.type}
+                      )
                     </option>
                   ))}
               </select>

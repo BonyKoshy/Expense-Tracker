@@ -1,6 +1,7 @@
 export type AccountType =
   | "bank"
   | "credit_card"
+  | "loan"
   | "wallet"
   | "cash"
   | "investment"
@@ -87,7 +88,10 @@ export type TransactionType =
   | "settlement_received" // Friend repays user (Pure asset transfer, NOT income)
   | "settlement_paid" // User repays friend (Pure debt settlement, NOT expense)
   | "lent" // User lends money to a friend (Asset transfer to receivable, NOT expense)
-  | "credit_card_payment"; // Payment from bank account to credit card
+  | "credit_card_payment" // Payment from bank account to credit card
+  | "refund" // Merchant refund / expense reversal (NOT income)
+  | "loan_received" // Loan proceeds received (Assets + Liabilities increase equally, NOT income)
+  | "loan_repayment"; // Loan EMI/principal + optional interest repayment
 
 export type SplitMode = "equal" | "exact" | "percentage" | "shares";
 
@@ -123,6 +127,8 @@ export interface Transaction {
   receiptImage?: string;
   isRecurring?: boolean;
   recurringCommitmentId?: string;
+  interestAmount?: number; // For loan_repayment: interest portion (expense); principal = amount - interestAmount
+  reversedTransactionId?: string; // Optional link to original transaction for refunds/reversals
   createdAt: string;
   updatedAt: string;
 }
@@ -175,4 +181,8 @@ export interface AvailableToSpendBreakdown {
   amazonWalletBalance: number;
   cashBalance: number;
   totalInvestments: number;
+  totalLoanLiability?: number;
+  otherAssetBalance?: number;
+  totalAssets?: number;
+  totalLiabilities?: number;
 }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, useCallback } from "react";
+import { useState, useEffect, useId, useCallback, useMemo } from "react";
 import {
   CreditCard,
   ArrowRightLeft,
@@ -29,6 +29,38 @@ import { db } from "@/db";
 import { formatINR } from "@/utils/formatters";
 import { toLocalDateKey } from "@/utils/budgetCycle";
 import { evaluateExpression, handleKeypadInput } from "@/utils/calculator";
+import {
+  allocateEqualSplit,
+  addMoney,
+  subMoney,
+  roundMoney,
+  validateSplitReconciliation,
+} from "@/utils/money";
+
+function buildEqualSplitMap(
+  amount: number,
+  participantIds: string[],
+): Record<string, string> {
+  const allocations = allocateEqualSplit(amount, participantIds);
+  const map: Record<string, string> = {};
+  for (const a of allocations) {
+    map[a.participantId] = a.amount.toString();
+  }
+  return map;
+}
+
+function serializeLocalDate(dateKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (match) {
+    const [, y, m, d] = match.map(Number);
+    // Store at local noon so the calendar date stays invariant across timezones
+    return new Date(y, m - 1, d, 12, 0, 0).toISOString();
+  }
+  const parsed = new Date(dateKey);
+  return Number.isNaN(parsed.getTime())
+    ? new Date().toISOString()
+    : parsed.toISOString();
+}
 
 interface AddTransactionModalProps {
   isOpen: boolean;
@@ -65,32 +97,56 @@ export function AddTransactionModal({
   const [type, setType] = useState<TransactionType>("shared_expense");
   const [title, setTitle] = useState("");
   const [amountStr, setAmountStr] = useState("");
-  const [accountId, setAccountId] = useState(accounts[0]?.id || "");
-  const [toAccountId, setToAccountId] = useState(accounts[1]?.id || "");
-  const [categoryId, setCategoryId] = useState(categories[0]?.id || "");
+  const [accountId, setAccountId] = useState("");
+  const [toAccountId, setToAccountId] = useState("");
+  const [categoryId, setCategoryId] = useState("");
   const [subcategoryId, setSubcategoryId] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => toLocalDateKey(new Date()));
   const [notes, setNotes] = useState("");
   const [tagsStr, setTagsStr] = useState("");
+  const [interestAmountStr, setInterestAmountStr] = useState("");
+  const [loanCounterpartyMode, setLoanCounterpartyMode] = useState<
+    "account" | "person"
+  >("account");
 
   // Shared Expense Specific State
   const [selectedGroupId, setSelectedGroupId] = useState<string>("");
   const [paidByPersonId, setPaidByPersonId] = useState<string>("user");
   const [splitMode, setSplitMode] = useState<SplitMode>("equal");
-  const [selectedParticipants, setSelectedParticipants] = useState<string[]>([
-    "user",
-    ...people.slice(0, 3).map((p) => p.id),
-  ]);
+  const [selectedParticipants, setSelectedParticipants] = useState<string[]>([]);
   const [customSplits, setCustomSplits] = useState<Record<string, string>>({});
-  const [settlementPersonId, setSettlementPersonId] = useState<string>(
-    people[0]?.id || "",
-  );
+  const [settlementPersonId, setSettlementPersonId] = useState<string>("");
 
   const [splitInlineError, setSplitInlineError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const formId = useId();
   const idPrefix = useId();
+
+  // Derive effective defaults dynamically so async useLiveQuery hydration never submits empty IDs
+  const effectiveAccountId =
+    accountId ||
+    accounts.find((a) => !a.isArchived)?.id ||
+    accounts[0]?.id ||
+    "";
+  const effectiveToAccountId =
+    toAccountId ||
+    accounts.find((a) => !a.isArchived && a.id !== effectiveAccountId)?.id ||
+    accounts[1]?.id ||
+    "";
+  const effectiveCategoryId =
+    categoryId ||
+    categories.find((c) => c.type !== "income")?.id ||
+    categories[0]?.id ||
+    "";
+  const effectiveSettlementPersonId = settlementPersonId || people[0]?.id || "";
+  const effectiveParticipants = useMemo(
+    () =>
+      selectedParticipants.length > 0
+        ? selectedParticipants
+        : ["user", ...people.slice(0, 3).map((p) => p.id)],
+    [selectedParticipants, people],
+  );
 
   const payerPerson = people.find((p) => p.id === paidByPersonId);
 
@@ -111,25 +167,37 @@ export function AddTransactionModal({
       setCalcExpr(amtStr);
       setType(editingTx.type);
       setTitle(editingTx.title);
-      setAccountId(editingTx.accountId || accounts[0]?.id || "");
-      setToAccountId(editingTx.toAccountId || accounts[1]?.id || "");
-      setCategoryId(editingTx.categoryId || categories[0]?.id || "");
+      setAccountId(editingTx.accountId || "");
+      setToAccountId(editingTx.toAccountId || "");
+      setCategoryId(editingTx.categoryId || "");
       setSubcategoryId(editingTx.subcategoryId || "");
-      setDate(toLocalDateKey(editingTx.date) || new Date().toISOString().slice(0, 10));
+      setDate(toLocalDateKey(editingTx.date) || toLocalDateKey(new Date()));
       setNotes(editingTx.notes || "");
       setTagsStr((editingTx.tags || []).join(", "));
       setSelectedGroupId(editingTx.groupId || "");
       setPaidByPersonId(editingTx.paidByPersonId || "user");
+      setInterestAmountStr(
+        editingTx.interestAmount !== undefined
+          ? String(editingTx.interestAmount)
+          : "",
+      );
+      if (
+        editingTx.type === "loan_received" ||
+        editingTx.type === "loan_repayment"
+      ) {
+        setLoanCounterpartyMode(editingTx.toAccountId ? "account" : "person");
+      }
 
       if (
         editingTx.type === "settlement_received" ||
         editingTx.type === "settlement_paid" ||
-        editingTx.type === "lent"
+        editingTx.type === "lent" ||
+        editingTx.type === "loan_received" ||
+        editingTx.type === "loan_repayment"
       ) {
         const friendId =
           editingTx.splits?.[0]?.personId ||
           (editingTx.paidByPersonId !== "user" ? editingTx.paidByPersonId : "") ||
-          people[0]?.id ||
           "";
         setSettlementPersonId(friendId);
       }
@@ -148,14 +216,15 @@ export function AddTransactionModal({
     }
 
     setStep("calculator");
-    setCalcExpr(amountStr && parseFloat(amountStr) > 0 ? amountStr : "0");
+    setCalcExpr("0");
+    setDate(toLocalDateKey(new Date()));
+    setInterestAmountStr("");
+    setSelectedParticipants([]);
     if (initialType) {
       setType(initialType);
     }
     if (initialPersonId) {
       setSettlementPersonId(initialPersonId);
-    } else if (!settlementPersonId && people[0]?.id) {
-      setSettlementPersonId(people[0].id);
     }
   }, [isOpen, editingTx, initialType, initialPersonId]);
 
@@ -166,6 +235,7 @@ export function AddTransactionModal({
     setAmountStr("");
     setNotes("");
     setTagsStr("");
+    setInterestAmountStr("");
     setError(null);
     setSplitInlineError(null);
     onClose();
@@ -188,24 +258,10 @@ export function AddTransactionModal({
     setError(null);
     setSplitInlineError(null);
 
-    if (type === "shared_expense" && splitMode === "exact") {
-      const count = selectedParticipants.length;
-      if (count > 0) {
-        const baseShare = Math.floor((finalVal / count) * 100) / 100;
-        let remainder = Math.round((finalVal - baseShare * count) * 100) / 100;
-        const initial: Record<string, string> = {};
-        for (const id of selectedParticipants) {
-          let share = baseShare;
-          if (remainder > 0.001) {
-            share = Math.round((share + 0.01) * 100) / 100;
-            remainder = Math.round((remainder - 0.01) * 100) / 100;
-          }
-          initial[id] = share.toString();
-        }
-        setCustomSplits(initial);
-      }
+    if (type === "shared_expense" && splitMode === "exact" && effectiveParticipants.length > 0) {
+      setCustomSplits(buildEqualSplitMap(finalVal, effectiveParticipants));
     }
-  }, [calcExpr, type, splitMode, selectedParticipants]);
+  }, [calcExpr, type, splitMode, effectiveParticipants]);
 
   // Keyboard support for desktop / hardware typing when in calculator mode
   useEffect(() => {
@@ -268,7 +324,7 @@ export function AddTransactionModal({
   }, [isOpen, step, handleClose, goToDetailsStep, handleKeypad]);
 
   const availableSubcategories = subcategories.filter(
-    (s) => s.categoryId === categoryId,
+    (s) => s.categoryId === effectiveCategoryId,
   );
 
   const handleGroupChange = (grpId: string) => {
@@ -285,73 +341,44 @@ export function AddTransactionModal({
 
   const toggleParticipant = (id: string) => {
     let next: string[];
-    if (selectedParticipants.includes(id)) {
-      if (selectedParticipants.length <= 1) {
+    if (effectiveParticipants.includes(id)) {
+      if (effectiveParticipants.length <= 1) {
         setSplitInlineError("At least one participant must be selected.");
         return;
       }
-      next = selectedParticipants.filter((p) => p !== id);
+      next = effectiveParticipants.filter((p) => p !== id);
     } else {
-      next = [...selectedParticipants, id];
+      next = [...effectiveParticipants, id];
     }
     setSelectedParticipants(next);
     setError(null);
     setSplitInlineError(null);
 
-    if (splitMode === "exact") {
-      const count = next.length;
-      if (count > 0 && totalAmount > 0) {
-        const baseShare = Math.floor((totalAmount / count) * 100) / 100;
-        let remainder = Math.round((totalAmount - baseShare * count) * 100) / 100;
-        const initial: Record<string, string> = {};
-        for (const pid of next) {
-          let share = baseShare;
-          if (remainder > 0.001) {
-            share = Math.round((share + 0.01) * 100) / 100;
-            remainder = Math.round((remainder - 0.01) * 100) / 100;
-          }
-          initial[pid] = share.toString();
-        }
-        setCustomSplits(initial);
-      }
+    if (splitMode === "exact" && next.length > 0 && totalAmount > 0) {
+      setCustomSplits(buildEqualSplitMap(totalAmount, next));
     }
   };
 
   const handleSplitModeChange = (mode: SplitMode) => {
     setSplitMode(mode);
     setSplitInlineError(null);
-    if (mode === "exact") {
-      const count = selectedParticipants.length;
-      if (count > 0 && totalAmount > 0) {
-        const baseShare = Math.floor((totalAmount / count) * 100) / 100;
-        let remainder = Math.round((totalAmount - baseShare * count) * 100) / 100;
-        const initial: Record<string, string> = {};
-        for (const id of selectedParticipants) {
-          let share = baseShare;
-          if (remainder > 0.001) {
-            share = Math.round((share + 0.01) * 100) / 100;
-            remainder = Math.round((remainder - 0.01) * 100) / 100;
-          }
-          initial[id] = share.toString();
-        }
-        setCustomSplits(initial);
-      }
+    if (mode === "exact" && effectiveParticipants.length > 0 && totalAmount > 0) {
+      setCustomSplits(buildEqualSplitMap(totalAmount, effectiveParticipants));
     }
   };
 
   const handleCustomAmountChange = (targetId: string, val: string) => {
-    const numVal = parseFloat(val) || 0;
+    const rawNum = parseFloat(val);
+    const numVal = !isNaN(rawNum) && rawNum >= 0 ? roundMoney(rawNum) : 0;
     const newSplits = { ...customSplits, [targetId]: val };
 
-    const otherParticipants = selectedParticipants.filter((id) => id !== targetId);
+    const otherParticipants = effectiveParticipants.filter((id) => id !== targetId);
 
     if (otherParticipants.length === 1) {
-      // 2-person split: other person automatically gets remainder
       const otherId = otherParticipants[0];
-      const remaining = Math.max(0, Math.round((totalAmount - numVal) * 100) / 100);
+      const remaining = Math.max(0, subMoney(totalAmount, numVal));
       newSplits[otherId] = remaining > 0 ? remaining.toString() : "0";
     } else if (otherParticipants.length > 1) {
-      // 3+ participants: auto-balance to "user" or the last participant
       const autoTargetId =
         targetId === "user"
           ? otherParticipants[otherParticipants.length - 1]
@@ -359,11 +386,15 @@ export function AddTransactionModal({
 
       const staticSum = otherParticipants
         .filter((id) => id !== autoTargetId)
-        .reduce((sum, id) => sum + (parseFloat(newSplits[id] || "0") || 0), 0);
+        .reduce(
+          (sum, id) =>
+            addMoney(sum, Math.max(0, parseFloat(newSplits[id] || "0") || 0)),
+          0,
+        );
 
       const remaining = Math.max(
         0,
-        Math.round((totalAmount - numVal - staticSum) * 100) / 100,
+        subMoney(subMoney(totalAmount, numVal), staticSum),
       );
       newSplits[autoTargetId] = remaining > 0 ? remaining.toString() : "0";
     }
@@ -376,41 +407,35 @@ export function AddTransactionModal({
     splits: TransactionSplit[];
     userShare: number;
   } => {
+    const cleanTotal = roundMoney(totalAmount);
     if (paidByPersonId !== "user") {
       // Friend paid for the user: user only enters their personal share
       return {
         splits: [
-          { personId: "user", amount: totalAmount, isSettled: false },
-          { personId: paidByPersonId, amount: totalAmount, isSettled: true },
+          { personId: "user", amount: cleanTotal, isSettled: false },
+          { personId: paidByPersonId, amount: cleanTotal, isSettled: true },
         ],
-        userShare: totalAmount,
+        userShare: cleanTotal,
       };
     }
 
     const splits: TransactionSplit[] = [];
 
     if (splitMode === "equal") {
-      const count = selectedParticipants.length;
-      if (count === 0 || totalAmount <= 0) return { splits: [], userShare: 0 };
+      const count = effectiveParticipants.length;
+      if (count === 0 || cleanTotal <= 0) return { splits: [], userShare: 0 };
 
-      const baseShare = Math.floor((totalAmount / count) * 100) / 100;
-      let remainder = Math.round((totalAmount - baseShare * count) * 100) / 100;
-
-      for (const id of selectedParticipants) {
-        let share = baseShare;
-        if (remainder > 0.001) {
-          share = Math.round((share + 0.01) * 100) / 100;
-          remainder = Math.round((remainder - 0.01) * 100) / 100;
-        }
+      const allocations = allocateEqualSplit(cleanTotal, effectiveParticipants);
+      for (const alloc of allocations) {
         splits.push({
-          personId: id,
-          amount: share,
-          isSettled: id === paidByPersonId,
+          personId: alloc.participantId,
+          amount: alloc.amount,
+          isSettled: alloc.participantId === paidByPersonId,
         });
       }
     } else {
-      for (const id of selectedParticipants) {
-        const val = parseFloat(customSplits[id] || "0") || 0;
+      for (const id of effectiveParticipants) {
+        const val = roundMoney(parseFloat(customSplits[id] || "0") || 0);
         splits.push({
           personId: id,
           amount: val,
@@ -426,15 +451,20 @@ export function AddTransactionModal({
 
   const { splits: calculatedSplits, userShare: calculatedUserShare } =
     computeSplits();
-  const splitsSum = calculatedSplits.reduce((s, item) => s + item.amount, 0);
-  const splitDifference = Math.round((totalAmount - splitsSum) * 100) / 100;
+  const splitsSum = calculatedSplits.reduce(
+    (s, item) => addMoney(s, item.amount),
+    0,
+  );
+  const splitRecon = validateSplitReconciliation(totalAmount, calculatedSplits);
+  const splitDifference = splitRecon.difference;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSplitInlineError(null);
 
-    if (totalAmount <= 0) {
+    const cleanAmount = roundMoney(totalAmount);
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
       setError("Please enter a valid amount greater than 0.");
       return;
     }
@@ -443,10 +473,20 @@ export function AddTransactionModal({
       return;
     }
 
+    const needsAccount = !(type === "shared_expense" && paidByPersonId !== "user");
+    if (needsAccount && !effectiveAccountId) {
+      setError("Please select an account first.");
+      return;
+    }
+
     if (type === "shared_expense" && paidByPersonId === "user") {
-      if (splitMode !== "equal" && Math.abs(splitDifference) > 0.01) {
+      if (calculatedSplits.some((s) => s.amount < 0)) {
+        setSplitInlineError("Split amounts cannot be negative.");
+        return;
+      }
+      if (splitMode !== "equal" && !splitRecon.isValid) {
         setSplitInlineError(
-          `The sum of split amounts (${formatINR(splitsSum)}) must equal the total bill (${formatINR(totalAmount)}). Difference: ${formatINR(splitDifference)}`,
+          `The sum of split amounts (${formatINR(splitsSum)}) must equal the total bill (${formatINR(cleanAmount)}). Difference: ${formatINR(splitDifference)}`,
         );
         return;
       }
@@ -455,17 +495,44 @@ export function AddTransactionModal({
     if (
       (type === "settlement_received" ||
         type === "settlement_paid" ||
-        type === "lent") &&
-      !settlementPersonId
+        type === "lent" ||
+        ((type === "loan_received" || type === "loan_repayment") &&
+          loanCounterpartyMode === "person")) &&
+      !effectiveSettlementPersonId
     ) {
       setError("Please add or select a friend first.");
       return;
     }
 
-    if (type === "transfer" && accountId === toAccountId) {
-      setError(
-        "Source and destination accounts must be different for transfers.",
-      );
+    if (type === "transfer" || type === "credit_card_payment") {
+      if (!effectiveToAccountId) {
+        setError("Please select a destination account.");
+        return;
+      }
+      if (effectiveAccountId === effectiveToAccountId) {
+        setError(
+          "Source and destination accounts must be different.",
+        );
+        return;
+      }
+    }
+
+    const parsedInterest =
+      type === "loan_repayment" && interestAmountStr.trim() !== ""
+        ? roundMoney(parseFloat(interestAmountStr) || 0)
+        : 0;
+    if (type === "loan_repayment") {
+      if (parsedInterest < 0 || parsedInterest > cleanAmount) {
+        setError("Interest amount must be between ₹0 and the total repayment amount.");
+        return;
+      }
+      if (loanCounterpartyMode === "account" && !effectiveToAccountId) {
+        setError("Please select the loan account being repaid.");
+        return;
+      }
+    }
+    if (type === "loan_received" && loanCounterpartyMode === "account" && !effectiveToAccountId) {
+      setError("Please select the loan liability account.");
       return;
     }
 
@@ -482,26 +549,38 @@ export function AddTransactionModal({
 
       if (type === "shared_expense") {
         if (paidByPersonId !== "user") {
-          finalPersonalExpense = totalAmount;
+          finalPersonalExpense = cleanAmount;
           finalSplits = [
-            { personId: "user", amount: totalAmount, isSettled: false },
-            { personId: paidByPersonId, amount: totalAmount, isSettled: true },
+            { personId: "user", amount: cleanAmount, isSettled: false },
+            { personId: paidByPersonId, amount: cleanAmount, isSettled: true },
           ];
         } else {
           finalPersonalExpense = calculatedUserShare;
           finalSplits = calculatedSplits;
         }
-      } else if (type === "expense") {
-        finalPersonalExpense = totalAmount;
+      } else if (type === "expense" || type === "refund") {
+        finalPersonalExpense = cleanAmount;
         finalSplits = [
-          { personId: "user", amount: totalAmount, isSettled: true },
+          { personId: "user", amount: cleanAmount, isSettled: true },
         ];
+      } else if (type === "loan_repayment") {
+        finalPersonalExpense = parsedInterest;
+        finalSplits =
+          loanCounterpartyMode === "person"
+            ? [{ personId: effectiveSettlementPersonId, amount: cleanAmount, isSettled: true }]
+            : [{ personId: "user", amount: cleanAmount, isSettled: true }];
+      } else if (type === "loan_received") {
+        finalPersonalExpense = 0;
+        finalSplits =
+          loanCounterpartyMode === "person"
+            ? [{ personId: effectiveSettlementPersonId, amount: cleanAmount, isSettled: false }]
+            : [];
       } else if (type === "settlement_received" || type === "settlement_paid") {
         finalPersonalExpense = 0; // Pure debt clearance: zero income or expense
         finalSplits = [
           {
-            personId: settlementPersonId,
-            amount: totalAmount,
+            personId: effectiveSettlementPersonId,
+            amount: cleanAmount,
             isSettled: true,
           },
         ];
@@ -509,12 +588,23 @@ export function AddTransactionModal({
         finalPersonalExpense = 0; // Lending is an asset transfer to receivables, NOT an expense
         finalSplits = [
           {
-            personId: settlementPersonId,
-            amount: totalAmount,
+            personId: effectiveSettlementPersonId,
+            amount: cleanAmount,
             isSettled: false,
           },
         ];
       }
+
+      const usesToAccount =
+        type === "transfer" ||
+        type === "credit_card_payment" ||
+        ((type === "loan_received" || type === "loan_repayment") &&
+          loanCounterpartyMode === "account");
+      const usesCategory =
+        type === "expense" ||
+        type === "shared_expense" ||
+        type === "refund" ||
+        (type === "loan_repayment" && parsedInterest > 0);
 
       const tx: Transaction = {
         id: editingTx
@@ -522,21 +612,12 @@ export function AddTransactionModal({
           : `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         type,
         title: title.trim(),
-        date: new Date(date).toISOString(),
-        amount: totalAmount,
-        accountId: accountId,
-        toAccountId:
-          type === "transfer" || type === "credit_card_payment"
-            ? toAccountId
-            : undefined,
-        categoryId:
-          type === "expense" || type === "shared_expense"
-            ? categoryId
-            : undefined,
-        subcategoryId:
-          type === "expense" || type === "shared_expense"
-            ? subcategoryId || undefined
-            : undefined,
+        date: serializeLocalDate(date),
+        amount: cleanAmount,
+        accountId: effectiveAccountId,
+        toAccountId: usesToAccount ? effectiveToAccountId : undefined,
+        categoryId: usesCategory ? effectiveCategoryId : undefined,
+        subcategoryId: usesCategory ? subcategoryId || undefined : undefined,
         personalExpenseAmount: finalPersonalExpense,
         isShared: type === "shared_expense",
         groupId:
@@ -546,12 +627,15 @@ export function AddTransactionModal({
         paidByPersonId:
           type === "shared_expense"
             ? paidByPersonId
-            : type === "settlement_received"
-              ? settlementPersonId
+            : type === "settlement_received" ||
+                ((type === "loan_received" || type === "loan_repayment") &&
+                  loanCounterpartyMode === "person")
+              ? effectiveSettlementPersonId
               : "user",
         splits: finalSplits,
         notes: notes.trim() || undefined,
         tags: tags.length ? tags : undefined,
+        interestAmount: type === "loan_repayment" ? parsedInterest : undefined,
         isRecurring: editingTx?.isRecurring,
         recurringCommitmentId: editingTx?.recurringCommitmentId,
         createdAt: editingTx?.createdAt || new Date().toISOString(),
@@ -567,19 +651,25 @@ export function AddTransactionModal({
       if (onSuccess) {
         const payerName = payerPerson?.name || "Friend";
         const targetFriendName =
-          people.find((p) => p.id === settlementPersonId)?.name || "Friend";
+          people.find((p) => p.id === effectiveSettlementPersonId)?.name || "Friend";
         onSuccess(
           editingTx
             ? `Transaction "${tx.title}" updated and balances reconciled.`
             : type === "shared_expense"
               ? paidByPersonId !== "user"
-                ? `Shared expense logged: ${formatINR(totalAmount)} owed to ${payerName}.`
-                : `Shared expense logged: ${formatINR(totalAmount)} total, personal share ${formatINR(finalPersonalExpense)}.`
+                ? `Shared expense logged: ${formatINR(cleanAmount)} owed to ${payerName}.`
+                : `Shared expense logged: ${formatINR(cleanAmount)} total, personal share ${formatINR(finalPersonalExpense)}.`
               : type === "settlement_received"
-                ? `Settlement recorded: ${formatINR(totalAmount)} received without impacting income.`
+                ? `Settlement recorded: ${formatINR(cleanAmount)} received without impacting income.`
                 : type === "lent"
-                  ? `Lent ${formatINR(totalAmount)} to ${targetFriendName}. Added to receivables.`
-                  : `Transaction "${tx.title}" recorded successfully.`,
+                  ? `Lent ${formatINR(cleanAmount)} to ${targetFriendName}. Added to receivables.`
+                  : type === "refund"
+                    ? `Refund recorded: ${formatINR(cleanAmount)} credited without inflating income.`
+                    : type === "loan_received"
+                      ? `Loan proceeds of ${formatINR(cleanAmount)} recorded as asset + liability.`
+                      : type === "loan_repayment"
+                        ? `Loan repayment of ${formatINR(cleanAmount)} recorded (Interest: ${formatINR(parsedInterest)}).`
+                        : `Transaction "${tx.title}" recorded successfully.`,
         );
       }
 
@@ -1006,6 +1096,9 @@ export function AddTransactionModal({
                 { id: "settlement_paid" as TransactionType, label: "Settlement Paid", icon: <ArrowRightLeft className="h-3.5 w-3.5" />, active: "bg-[#2b1f16] text-[#ffb787] border-[#463122]" },
                 { id: "transfer" as TransactionType, label: "Transfer", icon: <ArrowRightLeft className="h-3.5 w-3.5" />, active: "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]" },
                 { id: "credit_card_payment" as TransactionType, label: "CC Payment", icon: <CreditCard className="h-3.5 w-3.5" />, active: "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]" },
+                { id: "refund" as TransactionType, label: "Refund", icon: <ArrowDownLeft className="h-3.5 w-3.5" />, active: "bg-[#14251b] text-[#a8dab5] border-[#233d2d]" },
+                { id: "loan_received" as TransactionType, label: "Loan In", icon: <ArrowDownLeft className="h-3.5 w-3.5" />, active: "bg-[#1a2536] text-[#d3e3fd] border-[#2b3f5e]" },
+                { id: "loan_repayment" as TransactionType, label: "Loan Pay", icon: <ArrowUpRight className="h-3.5 w-3.5" />, active: "bg-[#2b1f16] text-[#ffb787] border-[#463122]" },
                 { id: "income" as TransactionType, label: "Income", icon: <ArrowDownLeft className="h-3.5 w-3.5" />, active: "bg-[#14251b] text-[#a8dab5] border-[#233d2d]" },
               ].map((item) => (
                 <button
@@ -1105,7 +1198,7 @@ export function AddTransactionModal({
                   htmlFor={`${idPrefix}-account`}
                   className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
                 >
-                  {type === "settlement_received"
+                  {type === "settlement_received" || type === "refund" || type === "loan_received" || type === "income"
                     ? "Deposit into"
                     : type === "transfer" || type === "credit_card_payment"
                       ? "From Account"
@@ -1113,7 +1206,7 @@ export function AddTransactionModal({
                 </label>
                 <select
                   id={`${idPrefix}-account`}
-                  value={accountId}
+                  value={effectiveAccountId}
                   onChange={(e) => setAccountId(e.target.value)}
                   className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
                 >
@@ -1126,17 +1219,44 @@ export function AddTransactionModal({
               </div>
             )}
 
-            {(type === "transfer" || type === "credit_card_payment") && (
+            {(type === "loan_received" || type === "loan_repayment") && (
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-loan-mode`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Lender / Loan Source
+                </label>
+                <select
+                  id={`${idPrefix}-loan-mode`}
+                  value={loanCounterpartyMode}
+                  onChange={(e) =>
+                    setLoanCounterpartyMode(e.target.value as "account" | "person")
+                  }
+                  className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
+                >
+                  <option value="account">Loan Account (Bank / EMI)</option>
+                  <option value="person">Friend (Personal Payable)</option>
+                </select>
+              </div>
+            )}
+
+            {(type === "transfer" ||
+              type === "credit_card_payment" ||
+              ((type === "loan_received" || type === "loan_repayment") &&
+                loanCounterpartyMode === "account")) && (
               <div>
                 <label
                   htmlFor={`${idPrefix}-to-account`}
                   className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
                 >
-                  To Account
+                  {type === "loan_received" || type === "loan_repayment"
+                    ? "Loan Account"
+                    : "To Account"}
                 </label>
                 <select
                   id={`${idPrefix}-to-account`}
-                  value={toAccountId}
+                  value={effectiveToAccountId}
                   onChange={(e) => setToAccountId(e.target.value)}
                   className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
                 >
@@ -1149,7 +1269,32 @@ export function AddTransactionModal({
               </div>
             )}
 
-            {(type === "expense" || type === "shared_expense") && (
+            {type === "loan_repayment" && (
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-interest`}
+                  className="text-xs font-medium text-[#c4c7d0] block mb-1.5"
+                >
+                  Interest Portion (₹, booked as expense)
+                </label>
+                <input
+                  id={`${idPrefix}-interest`}
+                  type="number"
+                  inputMode="decimal"
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  value={interestAmountStr}
+                  onChange={(e) => setInterestAmountStr(e.target.value)}
+                  className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] font-mono placeholder-[#9b9ea9] focus:outline-none"
+                />
+              </div>
+            )}
+
+            {(type === "expense" ||
+              type === "shared_expense" ||
+              type === "refund" ||
+              type === "loan_repayment") && (
               <div>
                 <label
                   htmlFor={`${idPrefix}-category`}
@@ -1159,23 +1304,25 @@ export function AddTransactionModal({
                 </label>
                 <select
                   id={`${idPrefix}-category`}
-                  value={categoryId}
+                  value={effectiveCategoryId}
                   onChange={(e) => {
                     setCategoryId(e.target.value);
                     setSubcategoryId("");
                   }}
                   className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
                 >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                  {categories
+                    .filter((c) => c.type !== "income" || c.id === effectiveCategoryId)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
                 </select>
               </div>
             )}
 
-            {(type === "expense" || type === "shared_expense") &&
+            {(type === "expense" || type === "shared_expense" || type === "refund") &&
               availableSubcategories.length > 0 && (
                 <div>
                   <label
@@ -1202,7 +1349,9 @@ export function AddTransactionModal({
 
             {(type === "settlement_received" ||
               type === "settlement_paid" ||
-              type === "lent") && (
+              type === "lent" ||
+              ((type === "loan_received" || type === "loan_repayment") &&
+                loanCounterpartyMode === "person")) && (
               <div>
                 <label
                   htmlFor={`${idPrefix}-person`}
@@ -1216,7 +1365,7 @@ export function AddTransactionModal({
                 </label>
                 <select
                   id={`${idPrefix}-person`}
-                  value={settlementPersonId}
+                  value={effectiveSettlementPersonId}
                   onChange={(e) => setSettlementPersonId(e.target.value)}
                   className="w-full min-h-[48px] bg-[#121318] border border-[#252730] focus:border-[#a8c7fa] rounded-2xl px-4 text-sm text-[#e4e5ea] focus:outline-none"
                 >
@@ -1397,7 +1546,7 @@ export function AddTransactionModal({
                         id="user"
                         name="My Personal Share"
                         avatar="👤"
-                        isSelected={selectedParticipants.includes("user")}
+                        isSelected={effectiveParticipants.includes("user")}
                         onToggle={() => toggleParticipant("user")}
                         isSplitModeExact={splitMode === "exact"}
                         shareAmount={
@@ -1412,7 +1561,7 @@ export function AddTransactionModal({
                       />
 
                       {people.map((p) => {
-                        const isSelected = selectedParticipants.includes(p.id);
+                        const isSelected = effectiveParticipants.includes(p.id);
                         const friendShare =
                           splitMode === "equal"
                             ? calculatedSplits.find((s) => s.personId === p.id)
@@ -1450,15 +1599,14 @@ export function AddTransactionModal({
                       <div className="text-right">
                         <div className="text-[#90929d]">Friend Receivables:</div>
                         <div className="text-sm font-semibold text-[#ffb77c] font-mono">
-                          {formatINR(totalAmount - calculatedUserShare)}
+                          {formatINR(subMoney(totalAmount, calculatedUserShare))}
                         </div>
                       </div>
                     </div>
 
-                    {/* Inline Warning & Auto-balance Button */}
+            {/* Inline Warning & Auto-balance Button */}
                     {splitMode === "exact" &&
-                      (Math.abs(splitDifference) > 0.01 ||
-                        splitInlineError) && (
+                      (!splitRecon.isValid || splitInlineError) && (
                         <div className="p-3 rounded-2xl bg-[#2b1b1d] border border-[#48282b] text-[#f2b8b5] text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 animate-in fade-in duration-200">
                           <div className="flex items-center gap-2">
                             <AlertCircle className="h-4 w-4 shrink-0 text-[#f2b8b5]" />
@@ -1470,12 +1618,12 @@ export function AddTransactionModal({
                           <button
                             type="button"
                             onClick={() => {
-                              const currentVal =
-                                parseFloat(customSplits["user"] || "0") || 0;
+                              const currentVal = roundMoney(
+                                parseFloat(customSplits["user"] || "0") || 0,
+                              );
                               const adjusted = Math.max(
                                 0,
-                                Math.round((currentVal + splitDifference) * 100) /
-                                  100,
+                                addMoney(currentVal, splitDifference),
                               );
                               setCustomSplits({
                                 ...customSplits,
@@ -1615,6 +1763,7 @@ function ParticipantRow({
               type="number"
               inputMode="decimal"
               step="0.01"
+              min="0"
               placeholder="0.00"
               aria-label={`${name} split amount`}
               value={customValue !== undefined ? customValue : (shareAmount || "")}

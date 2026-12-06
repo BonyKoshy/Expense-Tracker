@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import type { Group, Person, Transaction } from "../../types";
 import { formatINR, formatDate } from "../../utils/formatters";
+import { computePersonPendingItems } from "../../services/accountingEngine";
+import { addMoney, subMoney } from "../../utils/money";
 import { SurfaceCard } from "../ui/SurfaceCard";
 import { EmptyState } from "../ui/EmptyState";
 import { StatusBadge } from "../ui/StatusBadge";
@@ -51,7 +53,7 @@ export function SplitsView({
     );
   }, [totalPayablesProp, people]);
 
-  const netSurplus = totalReceivables - totalPayables;
+  const netSurplus = subMoney(totalReceivables, totalPayables);
 
   const selectedPerson = useMemo(() => {
     return people.find((p) => p.id === selectedPersonId) || null;
@@ -64,7 +66,10 @@ export function SplitsView({
         tx.type === "shared_expense" ||
         tx.type === "settlement_received" ||
         tx.type === "settlement_paid" ||
-        tx.type === "lent"
+        tx.type === "lent" ||
+        tx.type === "loan_received" ||
+        tx.type === "loan_repayment" ||
+        tx.type === "refund"
       ) {
         return (
           tx.paidByPersonId === selectedPerson.id ||
@@ -76,59 +81,17 @@ export function SplitsView({
   }, [transactions, selectedPerson]);
 
   const pendingItems = useMemo(() => {
-    if (!selectedPerson) return [];
-    const items: {
-      tx: Transaction;
-      type: "receivable" | "payable";
-      shareAmount: number;
-      role: string;
-    }[] = [];
-
-    for (const tx of personTransactions) {
-      if (tx.type === "lent") {
-        const split = tx.splits?.find((s) => s.personId === selectedPerson.id);
-        if (split && !split.isSettled && selectedPerson.netBalance > 0) {
-          items.push({
-            tx,
-            type: "receivable",
-            shareAmount: split.amount || tx.amount,
-            role: "You lent money",
-          });
-        }
-      } else if (tx.type === "shared_expense") {
-        if (!tx.paidByPersonId || tx.paidByPersonId === "user") {
-          const split = tx.splits?.find(
-            (s) => s.personId === selectedPerson.id,
-          );
-          if (split && !split.isSettled) {
-            items.push({
-              tx,
-              type: "receivable",
-              shareAmount: split.amount,
-              role: "You swiped the bill",
-            });
-          }
-        } else if (tx.paidByPersonId === selectedPerson.id) {
-          const userSplit = tx.splits?.find((s) => s.personId === "user");
-          const userShare = userSplit
-            ? userSplit.amount
-            : tx.personalExpenseAmount || 0;
-          if (userSplit && !userSplit.isSettled) {
-            items.push({
-              tx,
-              type: "payable",
-              shareAmount: userShare,
-              role: `${selectedPerson.name} swiped the bill`,
-            });
-          }
-        }
-      }
-    }
-    return items;
+    return computePersonPendingItems(selectedPerson, personTransactions);
   }, [personTransactions, selectedPerson]);
 
   const pendingSum = useMemo(() => {
-    return pendingItems.reduce((sum, item) => sum + item.shareAmount, 0);
+    return pendingItems.reduce(
+      (sum, item) =>
+        item.type === "receivable"
+          ? addMoney(sum, item.shareAmount)
+          : subMoney(sum, item.shareAmount),
+      0,
+    );
   }, [pendingItems]);
 
   return (
@@ -525,7 +488,7 @@ export function SplitsView({
                     tone="success"
                   />
                 ) : (
-                  pendingItems.map(({ tx, shareAmount, role }) => {
+                  pendingItems.map(({ tx, type: itemType, shareAmount, role }) => {
                     const groupName = tx.groupId
                       ? groups.find((g) => g.id === tx.groupId)?.name
                       : null;
@@ -567,10 +530,19 @@ export function SplitsView({
                         </div>
 
                         <div className="text-right shrink-0">
-                          <div className="text-xs sm:text-sm font-bold font-mono text-[#ffb787]">
-                            +{formatINR(shareAmount)}
+                          <div
+                            className={`text-xs sm:text-sm font-bold font-mono ${
+                              itemType === "payable"
+                                ? "text-[#f2b8b5]"
+                                : "text-[#ffb787]"
+                            }`}
+                          >
+                            {itemType === "payable" ? "-" : "+"}
+                            {formatINR(shareAmount)}
                           </div>
-                          <div className="text-[10px] text-[#9b9ea9]">Due</div>
+                          <div className="text-[10px] text-[#9b9ea9]">
+                            {itemType === "payable" ? "You owe" : "Due"}
+                          </div>
                         </div>
                       </div>
                     );

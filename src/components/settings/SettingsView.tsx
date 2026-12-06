@@ -98,7 +98,7 @@ export function SettingsView({
   >(() => {
     const map: Record<string, string> = {};
     for (const cat of categories) {
-      if (cat.type === "expense") {
+      if (cat.type === "expense" || cat.type === "both") {
         map[cat.id] = (cat.monthlyBudget || 0).toString();
       }
     }
@@ -219,7 +219,7 @@ export function SettingsView({
   };
 
   const sumOfCategoryBudgets = categories
-    .filter((c) => c.type === "expense")
+    .filter((c) => c.type === "expense" || c.type === "both")
     .reduce((sum, c) => {
       const inputVal = categoryBudgetInputs[c.id];
       const val =
@@ -565,7 +565,7 @@ export function SettingsView({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {categories
-              .filter((c) => c.type === "expense")
+              .filter((c) => c.type === "expense" || c.type === "both")
               .map((cat) => {
                 const currentVal =
                   categoryBudgetInputs[cat.id] ??
